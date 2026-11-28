@@ -173,7 +173,7 @@ func excusedRequest(raw []byte) string {
 	if why := looseRequestLine(lines[0]); why != "" {
 		return why
 	}
-	return excusedHeaders(lines[1:], body)
+	return excusedHeaders(lines[1:], body, false)
 }
 
 func excusedResponse(raw []byte) string {
@@ -186,15 +186,17 @@ func excusedResponse(raw []byte) string {
 			return why
 		}
 	}
-	return excusedHeaders(lines[1:], body)
+	return excusedHeaders(lines[1:], body, true)
 }
 
-func excusedHeaders(lines []string, body []byte) string {
+func excusedHeaders(lines []string, body []byte, isResp bool) string {
 	chunked := false
 	var cls []string
 	for _, l := range lines {
-		if why := looseHeaderLine(l); why != "" {
-			return why
+		if isResp {
+			if why := looseRespHeaderLine(l); why != "" {
+				return why
+			}
 		}
 		n, v, ok := strings.Cut(l, ":")
 		if !ok {
@@ -275,16 +277,7 @@ func teBelow11(ver string, lines []string) string {
 
 func looseRequestLine(l string) string {
 	f := strings.Split(l, " ")
-	if len(f) != 3 {
-		return "httpwire cuts the request line at its first two spaces and never checks that the version is the last token"
-	}
-	if !isToken(f[0]) {
-		return "httpwire does not require the method to be a token"
-	}
-	if !httpVersion(f[2]) {
-		return "httpwire does not validate the HTTP version token"
-	}
-	if f[1] != "*" {
+	if len(f) == 3 && f[1] != "*" {
 		if _, err := url.ParseRequestURI(f[1]); err != nil {
 			return "httpwire forwards the request target verbatim and never parses it as a URI"
 		}
@@ -292,17 +285,14 @@ func looseRequestLine(l string) string {
 	return ""
 }
 
-func looseHeaderLine(l string) string {
-	name, value, ok := strings.Cut(l, ":")
+func looseRespHeaderLine(l string) string {
+	_, value, ok := strings.Cut(l, ":")
 	if !ok {
 		return ""
 	}
-	if !goAcceptsName(name) {
-		return "net/http refuses a header name outside the token set; httpwire takes any name and forwards it verbatim"
-	}
 	for i := 0; i < len(value); i++ {
 		if c := value[i]; (c < 0x20 && c != '\t') || c == 0x7f {
-			return "net/http refuses control bytes in a header value; httpwire refuses them in a request and blanks them to spaces in a response"
+			return "net/http refuses control bytes in a response header value; httpwire blanks them to spaces"
 		}
 	}
 	return ""
