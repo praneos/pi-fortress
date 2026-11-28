@@ -27,6 +27,12 @@ func TestCheckSigners(t *testing.T) {
 		{"pattern", Namespace, `release namespaces="*" ` + key + "\n", "only"},
 		{"two namespaces options", Namespace, `release namespaces="pi-fortress-release",NAMESPACES="pi-fortress-dist" ` + key + "\n", "only"},
 		{"namespaces in the principal only", Namespace, `namespaces="pi-fortress-release" ` + key + "\n", "has no namespaces= option"},
+		{"garbage directly after namespaces", dist, `release@pi-fortress namespaces="pi-fortress-dist"junk ` + key + "\n", "has no namespaces= option"},
+		{"malformed option before namespaces", dist, `release@pi-fortress bad=1,namespaces="pi-fortress-dist" ` + key + "\n", "has no namespaces= option"},
+		{"trailing unquoted option", dist, `release@pi-fortress namespaces="pi-fortress-dist",junk=1 ` + key + "\n", "malformed options"},
+		{"trailing garbage after option", dist, `release@pi-fortress namespaces="pi-fortress-dist",valid-after="20260101"junk ` + key + "\n", "malformed options"},
+		{"trailing comma", dist, `release@pi-fortress namespaces="pi-fortress-dist", ` + key + "\n", "malformed options"},
+		{"trailing unclosed quote", dist, `release@pi-fortress namespaces="pi-fortress-dist",valid-after="20260101 ` + key + "\n", "malformed options"},
 		{"no key line", Namespace, "# empty\n\n", "holds no key line"},
 	}
 	for _, c := range cases {

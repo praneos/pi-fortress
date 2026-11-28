@@ -34,12 +34,14 @@ func CheckSigners(path, namespace string) error {
 			continue
 		}
 		keys++
-		var opts string
+		var rawOpts string
 		if f := signerFields(line); len(f) > 1 {
-			opts = f[1]
+			rawOpts = f[1]
 		}
+		opts := rawOpts
 		count, val := 0, ""
-		for {
+		trailingComma := false
+		for opts != "" {
 			m := signerOpt.FindStringSubmatch(opts)
 			if m == nil || m[0] == "" {
 				break
@@ -48,11 +50,14 @@ func CheckSigners(path, namespace string) error {
 				count++
 				val = m[2]
 			}
+			trailingComma = strings.HasSuffix(m[0], ",")
 			opts = opts[len(m[0]):]
 		}
 		switch {
 		case count == 0:
 			return fmt.Errorf("%s line %d has no namespaces= option; add namespaces=%q after the principal", path, n, namespace)
+		case opts != "" || trailingComma:
+			return fmt.Errorf("%s line %d has malformed options %q", path, n, rawOpts)
 		case count > 1 || val != namespace:
 			return fmt.Errorf("%s line %d has namespaces=%q; this file needs namespaces=%q only", path, n, val, namespace)
 		}
