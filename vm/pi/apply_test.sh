@@ -123,7 +123,7 @@ want 'iifname "eth1" tcp dport { 443, 465, 993, 5223, 5228, 8443 } ct state new 
 want 'iifname "eth1" ip daddr @reserved_v4 counter drop'
 want 'iifname "eth1" jump house_egress'
 want 'chain house_egress {'
-want 'iifname "eth1" ct mark and 0x00f00000 == 0x00100000 counter queue num 1'
+want 'iifname "eth1" oifname "wlan0" ct mark and 0x00f00000 == 0x00100000 counter queue num 1'
 # Each segment reads its own direct-IP list. The house elements go only
 # into the house set. The agent elements do not go into it.
 awk '/set house_direct_ip_v4/,/^  }/' "${tmp}/house.nft" >"${tmp}/house-direct-set.nft"
