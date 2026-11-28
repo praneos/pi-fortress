@@ -3914,6 +3914,12 @@ _first="$(grep -nF -e ' "${SECRETS}"' -e ' "${BROKER_DIR}/' "${apply}" | head -1
 grep -qF '"${PF}" www -init-ledger -dir "${WWW}"' "${apply}" || fail "apply no longer makes the ledger through pf www -init-ledger"
 grep -qE '(touch|chown|chmod) .*ledger\.jsonl' "${apply}" && fail "apply works on the ledger by name in a directory www can write"
 
+# pf dns writes FAKEIP_JOURNAL_DIR, where the fake-IP journal is. Thus root
+# repairs the journal through the descriptor of pf, and never chowns or
+# chmods it by name.
+grep -qF '"${PF}" dns -init-journal "${FAKEIP_JOURNAL}"' "${apply}" || fail "apply no longer repairs the fake-IP journal through pf dns -init-journal"
+grep -qE '(touch|chown|chmod) .*FAKEIP_JOURNAL' "${apply}" && fail "apply works on FAKEIP_JOURNAL by name in a directory pf dns can write"
+
 # Only root writes claims/. www reads it, and writes only claims-redeemed/.
 grep -qF 'install -d -m 2750 -o root -g pf-fortress "${WWW}/claims"' "${apply}" || fail "apply does not make claims/ 2750 root:pf-fortress"
 grep -qF 'install -d -m 2770 -o root -g pf-fortress "${WWW}/claims-redeemed"' "${apply}" || fail "apply does not make claims-redeemed/ 2770 root:pf-fortress"

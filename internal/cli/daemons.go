@@ -620,8 +620,15 @@ func runDNS(args []string, stdout, stderr io.Writer) int {
 	fs := newFlags("dns", stderr)
 	configPath := fs.String("config", "", "segment list as JSON")
 	check := fs.Bool("check", false, "validate the configuration and exit, binding nothing")
+	initJournal := fs.String("init-journal", "", "repair an existing fake-IP journal 0640 in its directory's owner and group, then exit")
 	if code, ok := parse(fs, args); !ok {
 		return code
+	}
+	if *initJournal != "" {
+		if err := fakeip.InitJournal(*initJournal); err != nil {
+			return fail(stderr, err)
+		}
+		return 0
 	}
 	if *configPath == "" {
 		return fail(stderr, errors.New("pf dns: -config FILE is required"))

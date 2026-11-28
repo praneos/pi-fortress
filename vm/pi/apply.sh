@@ -1532,10 +1532,7 @@ fi
 DNS_RESOLVER_FAKEIP=""
 if [[ "${AGENT_DNS}" == fakeip ]]; then
   install -d -o pf-dns -g pf-fakeip -m 2750 "${FAKEIP_JOURNAL_DIR}"
-  if [[ -e "${FAKEIP_JOURNAL}" ]]; then
-    chown pf-dns:pf-fakeip "${FAKEIP_JOURNAL}"
-    chmod 0640 "${FAKEIP_JOURNAL}"
-  fi
+  "${PF}" dns -init-journal "${FAKEIP_JOURNAL}"
   DNS_RESOLVER_FAKEIP=", \"fakeip_net\": $(json_str "${FAKEIP_NET}" FAKEIP_NET), \"fakeip_journal\": $(json_str "${FAKEIP_JOURNAL}" fakeip_journal)"
 fi
 DNS_RESOLVER_HOUSE_LOG=/var/log/pi-fortress/dns-house.jsonl
