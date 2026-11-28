@@ -1052,8 +1052,12 @@ func checkDoTPair(nameKey, name, ipsKey, ips string) error {
 		// easy to swap them by mistake.
 		return fmt.Errorf("%s='%s' is not a DNS name; it is the name the upstream's certificate carries, not an address (those go in %s)", nameKey, name, ipsKey)
 	}
+	fields := strings.Fields(ips)
+	if len(fields) == 0 {
+		return fmt.Errorf("%s has no IPv4 address", ipsKey)
+	}
 	seen := map[string]bool{}
-	for _, d := range strings.Fields(ips) {
+	for _, d := range fields {
 		if !reIPv4.MatchString(d) {
 			return fmt.Errorf("%s entry '%s' is not an IPv4 address", ipsKey, d)
 		}
@@ -1072,6 +1076,8 @@ func (c *Config) checkDoT(live bool) error {
 	if err := checkDoTPair("HOUSE_DOT_AUTH_NAME", c.HouseDoTAuthName, "HOUSE_DOT_IPS", c.HouseDoTIPs); err != nil {
 		return err
 	}
+	c.DoTIPs = strings.Join(strings.Fields(c.DoTIPs), " ")
+	c.HouseDoTIPs = strings.Join(strings.Fields(c.HouseDoTIPs), " ")
 	// A house provider is a second stub in front of the house dnsmasq. It is
 	// not a way to enable DoT for the house only. Without DOT_IPS, there
 	// is no output pin, no box pin and no stub infrastructure at all. Thus

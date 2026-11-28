@@ -48,11 +48,16 @@ type fragments struct {
 	// established,related. The rules further down decide new flows.
 	DoTOutputCT string
 	// HouseKill is the kill switch of the WireGuard house for each state.
-	// It is first in forward, before HouseSNI and the conntrack accept. House
-	// traffic leaves by the uplink only with the bypass mark.
+	// It is first in forward, before HouseMSS, HouseSNI and the conntrack
+	// accept. House traffic leaves by the uplink only with the bypass mark.
 	HouseKill string
+	// HouseMSS clamps TCP SYN MSS to the path MTU on the WireGuard tunnel.
+	// It runs right after HouseKill and before HouseSNI, so a queued SYN
+	// that leaves forward on an NF_ACCEPT verdict still has its MSS clamped.
+	HouseMSS string
 	// HouseSNI holds the pending 443 flows of the house for the name check
-	// of pf dns (houseSNI). It is in forward, after HouseKill.
+	// of pf dns (houseSNI). It is in forward, after HouseKill and HouseMSS,
+	// scoped to the egress interfaces of the house.
 	HouseSNI string
 	// HouseSNIChain is house_sni_flood, where a packet over the per-source
 	// meter of the SNI queue is logged and dropped (sniQueueRate).
@@ -126,13 +131,14 @@ func (c *Config) Ruleset(e Elements) string {
 	f.uplink()
 	f.connLimits()
 	f.AgentPing = pingMeter("\n    iifname \""+c.IntIF+"\" ", "agent")
-	if c.DoTIPs != "" {
-		f.DoTOutput = "\n    meta skuid \"pf-dns\" ip daddr { " + strings.Join(c.dotPinIPs(), ", ") + " } tcp dport 853 accept" +
+	if pins := c.dotPinIPs(); c.DoTIPs != "" && len(pins) > 0 {
+		pinList := strings.Join(pins, ", ")
+		f.DoTOutput = "\n    meta skuid \"pf-dns\" ip daddr { " + pinList + " } tcp dport 853 accept" +
 			f.tunnelDNS() +
 			"\n    meta skuid \"pf-dns\" counter drop" +
 			"\n    udp dport 53 oifname != \"lo\" counter drop" +
 			"\n    tcp dport 53 oifname != \"lo\" counter drop"
-		f.DoTOutputCT = "\n    meta skuid \"pf-dns\" tcp dport 853 ip daddr != { " + strings.Join(c.dotPinIPs(), ", ") + " } ct state established,related counter drop" +
+		f.DoTOutputCT = "\n    meta skuid \"pf-dns\" tcp dport 853 ip daddr != { " + pinList + " } ct state established,related counter drop" +
 			f.tunnelDNSCT()
 	}
 	var b strings.Builder
@@ -479,10 +485,10 @@ func (f *fragments) houseEgress() string {
 	return "\n\n  chain house_egress {" + body + "\n  }"
 }
 
-// houseSNIPorts are the TLS ports that the strict gate checks by name: all
-// of houseTLSPorts except each port that HOUSE_ALLOW_PORTS names for TCP.
-// That is the way out for the operator, for a client that sends no name.
-func (f *fragments) houseSNIPorts() string {
+// houseSNIPorts returns the TLS ports that the strict gate checks by name:
+// all of houseTLSPorts except each port that HOUSE_ALLOW_PORTS names for TCP,
+// and reports whether port 443 remains checked by name.
+func (f *fragments) houseSNIPorts() (string, bool) {
 	allowed := map[string]bool{}
 	for _, p := range strings.Split(f.HouseAllowTCP, ", ") {
 		if lo, hi, ok := strings.Cut(p, "-"); ok {
@@ -501,7 +507,7 @@ func (f *fragments) houseSNIPorts() string {
 			out = append(out, t)
 		}
 	}
-	return strings.Join(out, ", ")
+	return strings.Join(out, ", "), !allowed["443"]
 }
 
 func atoiOK(s string) int {
@@ -853,7 +859,6 @@ func (f *fragments) house() {
 	}
 	if f.WGIF != "" {
 		f.HouseForward += in("oifname \""+f.WanIF+"\" meta mark "+f.WGBypassMark+" counter accept") +
-			in("oifname \""+f.WGIF+"\" tcp flags syn tcp option maxseg size set rt mtu") +
 			in("oifname \""+f.WGIF+"\" accept") +
 			in("oifname \""+f.WanIF+"\" limit rate 10/minute burst 20 packets log prefix \"pi-fortress house-killswitch: \" level warn")
 		f.HouseNAT += "\n    ip saddr " + f.HouseNet + " oifname \"" + f.WGIF + "\" counter masquerade"
@@ -868,6 +873,7 @@ func (f *fragments) house() {
 		kill := "oifname \"" + f.WanIF + "\" meta mark and " + sniKeep + " != " + f.WGBypassMark + " "
 		f.HouseKill = in(kill+"limit rate 10/minute burst 20 packets log prefix \"pi-fortress house-killswitch: \" level warn") +
 			in(kill+"counter drop")
+		f.HouseMSS = in("oifname \"" + f.WGIF + "\" tcp flags syn tcp option maxseg size set rt mtu")
 	} else {
 		f.HouseForward += in("oifname \"" + f.WanIF + "\" accept")
 	}
@@ -909,12 +915,15 @@ func (f *fragments) houseGate(in func(string) string, privDNS string) {
 	// anycast address is refused (its parent zone is sinkholed). Local
 	// addresses are never marked: the accept of the check would let a
 	// flow past the isolation below, and forward drops them.
+	sni443 := false
 	if strict {
 		all := " ct state new ip daddr != " + f.HouseIP + " ip daddr != @house_direct_ip_v4 ip daddr != @reserved_v4"
 		if privDNS != "" {
 			f.HouseGate = in("tcp dport 853 ip daddr @house_private_dns_v4" + all + " ct mark set ct mark and " + sniKeep + " or " + sniPending)
 		}
-		if p := f.houseSNIPorts(); p != "" {
+		var p string
+		p, sni443 = f.houseSNIPorts()
+		if p != "" {
 			f.HouseGate += in("tcp dport { " + p + " }" + all + " ct mark set ct mark and " + sniKeep + " or " + sniPending)
 		}
 	} else if privDNS != "" {
@@ -926,6 +935,14 @@ func (f *fragments) houseGate(in func(string) string, privDNS string) {
 	miss80 := miss
 	if f.HouseAllowWhatsApp != "off" {
 		miss80 += " ip daddr != @house_whatsapp_v4"
+	}
+	// When HOUSE_ALLOW_PORTS exempts TCP 443 under strict egress, port 443
+	// leaves the SNI check and falls back to the direct-IP gate.
+	if strict && !sni443 {
+		if privDNS != "" {
+			f.HouseGate += in("tcp dport 443 ip daddr @house_private_dns_v4 accept")
+		}
+		f.HouseGate += in("tcp dport 443"+miss+logRate+"\"pi-fortress house-directip: \" level info") + in("tcp dport 443"+miss+" counter drop")
 	}
 	// On a miss, 443 is not dropped but checked by name. A device on
 	// Private DNS never asks the house resolver, so each site that it
@@ -939,7 +956,11 @@ func (f *fragments) houseGate(in func(string) string, privDNS string) {
 	if ports != "443" {
 		f.HouseGate += in("tcp dport 80"+miss80+logRate+"\"pi-fortress house-directip: \" level info") + in("tcp dport 80"+miss80+" counter drop")
 	}
-	f.HouseSNI = houseSNI(in)
+	sniOIF := "oifname \"" + f.WanIF + "\" "
+	if f.WGIF != "" {
+		sniOIF = "oifname { \"" + f.WGIF + "\", \"" + f.WanIF + "\" } "
+	}
+	f.HouseSNI = houseSNI(func(s string) string { return in(sniOIF + s) })
 	f.HouseSNIChain = houseSNIFlood
 }
 
@@ -1333,12 +1354,12 @@ table inet fortress {
     oifname "lo" accept
     meta skuid "pf-engine" counter drop
     meta skuid "pf-broker" ip daddr @reserved_v4 counter drop
-    meta skuid "pf-broker" tcp dport 443 accept
+    meta skuid "pf-broker" meta nfproto ipv4 tcp dport 443 accept
     meta skuid "pf-broker" counter drop{{.DoTOutput}}
   }
 
   chain forward {
-    type filter hook forward priority filter; policy drop;{{.TrunkDrop}}{{.ConnLimitFwd}}{{.HouseKill}}{{.HouseSNI}}{{.IsolateCT}}
+    type filter hook forward priority filter; policy drop;{{.TrunkDrop}}{{.ConnLimitFwd}}{{.HouseKill}}{{.HouseMSS}}{{.HouseSNI}}{{.IsolateCT}}
     ct state established,related accept
     ct state invalid drop{{.SSHPoolReject}}{{.HouseIsolate}}{{.SegIsolate}}
     iifname "{{.IntIF}}" meta nfproto ipv6 counter drop

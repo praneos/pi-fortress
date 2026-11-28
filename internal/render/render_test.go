@@ -482,6 +482,8 @@ func TestRefusals(t *testing.T) {
 		{name: "dot half", net: Net{DoTAuthName: "dns.quad9.net"}, want: "set together or not at all"},
 		{name: "dot name", net: Net{DoTAuthName: "quad9", DoTIPs: "9.9.9.9"}, want: "DOT_AUTH_NAME='quad9' is not a DNS name"},
 		{name: "dot ip", net: Net{DoTAuthName: "dns.quad9.net", DoTIPs: "9.9.9.999"}, want: "DOT_IPS entry '9.9.9.999' is not an IPv4 address"},
+		{name: "dot blank", net: Net{DoTAuthName: "dns.quad9.net", DoTIPs: "   "}, want: "DOT_IPS has no IPv4 address"},
+		{name: "house dot blank", house: "HOUSE_IF=eth1\nHOUSE_DOT_AUTH_NAME=dns.quad9.net\nHOUSE_DOT_IPS=\"   \"\n", net: Net{DoTAuthName: "dns.quad9.net", DoTIPs: "9.9.9.9"}, want: "HOUSE_DOT_IPS has no IPv4 address"},
 		{name: "dot dup", net: Net{DoTAuthName: "dns.quad9.net", DoTIPs: "9.9.9.9 1.1.1.1 9.9.9.9"}, want: "DOT_IPS lists an address twice"},
 		{name: "uplink value", net: Net{UntrustedUplink: "yes"}, want: "UNTRUSTED_UPLINK='yes' is not 0 or 1"},
 		{name: "uplink no way in", net: Net{UntrustedUplink: "1"}, want: "the only way in would be a keyboard and screen on the Pi. Nothing was changed."},
@@ -1462,13 +1464,21 @@ func TestHouseSNICheck(t *testing.T) {
 	order(t, chain(t, nft, "forward"), "forward",
 		`iifname "eth1" oifname "wlan0" meta mark and 0xff0fffff != 0x1 limit rate 10/minute burst 20 packets log prefix "pi-fortress house-killswitch: " level warn`,
 		`iifname "eth1" oifname "wlan0" meta mark and 0xff0fffff != 0x1 counter drop`,
-		`meta mark and 0x00f00000 == 0x00200000 ct mark set ct mark and 0xff0fffff or 0x00200000 meta mark set meta mark and 0xff0fffff`,
-		`meta mark and 0x00f00000 == 0x00300000 ct mark set ct mark and 0xff0fffff or 0x00300000 meta mark set meta mark and 0xff0fffff`,
-		`ct mark and 0x00f00000 == 0x00300000 limit rate 10/second burst 20 packets log prefix "pi-fortress house-sni: " level info`,
-		`ct mark and 0x00f00000 == 0x00300000 counter reject with tcp reset`,
-		`ct mark and 0x00f00000 == 0x00100000 meter house_sni_queue { ip saddr limit rate over 100/second burst 300 packets } jump house_sni_flood`,
-		`ct mark and 0x00f00000 == 0x00100000 counter queue num 1`,
+		`iifname "eth1" oifname "wg0" tcp flags syn tcp option maxseg size set rt mtu`,
+		`iifname "eth1" oifname { "wg0", "wlan0" } meta mark and 0x00f00000 == 0x00200000 ct mark set ct mark and 0xff0fffff or 0x00200000 meta mark set meta mark and 0xff0fffff`,
+		`iifname "eth1" oifname { "wg0", "wlan0" } meta mark and 0x00f00000 == 0x00300000 ct mark set ct mark and 0xff0fffff or 0x00300000 meta mark set meta mark and 0xff0fffff`,
+		`iifname "eth1" oifname { "wg0", "wlan0" } ct mark and 0x00f00000 == 0x00300000 limit rate 10/second burst 20 packets log prefix "pi-fortress house-sni: " level info`,
+		`iifname "eth1" oifname { "wg0", "wlan0" } ct mark and 0x00f00000 == 0x00300000 counter reject with tcp reset`,
+		`iifname "eth1" oifname { "wg0", "wlan0" } ct mark and 0x00f00000 == 0x00100000 meter house_sni_queue { ip saddr limit rate over 100/second burst 300 packets } jump house_sni_flood`,
+		`iifname "eth1" oifname { "wg0", "wlan0" } ct mark and 0x00f00000 == 0x00100000 counter queue num 1`,
 		`ct state established,related accept`)
+	// Without a tunnel, SNI rules match only the uplink interface.
+	plain := load(t, Options{Net: lab, HouseEnv: write(t, dir, "plain.env", "HOUSE_IF=eth1\n"), SegmentsDir: "/nonexistent"}).Ruleset(labElements)
+	for _, ln := range strings.Split(chain(t, plain, "forward"), "\n") {
+		if strings.Contains(ln, "0x00f00000") && !strings.Contains(ln, `oifname "wlan0"`) {
+			t.Errorf("an SNI rule without uplink scope: %s", ln)
+		}
+	}
 	// A packet over the meter is logged and dropped, never accepted or
 	// returned. Each of these would let a TLS flow past the name check.
 	flood := chain(t, nft, "house_sni_flood")
@@ -1513,8 +1523,10 @@ func TestHouseSNIVerdictComesOnlyFromPFDNS(t *testing.T) {
 	}
 	const keep = " ct mark set ct mark and 0xff0fffff or "
 	copyRule := map[string]bool{}
-	for _, v := range []string{"0x00200000", "0x00300000"} {
-		copyRule[`iifname "eth1" meta mark and 0x00f00000 == `+v+keep+v+" meta mark set meta mark and 0xff0fffff"] = true
+	for _, oif := range []string{`oifname "wlan0" `, `oifname { "wg0", "wlan0" } `} {
+		for _, v := range []string{"0x00200000", "0x00300000"} {
+			copyRule[`iifname "eth1" `+oif+`meta mark and 0x00f00000 == `+v+keep+v+" meta mark set meta mark and 0xff0fffff"] = true
+		}
 	}
 	for _, tc := range []struct {
 		name  string
@@ -1633,6 +1645,29 @@ func TestHouseEgress(t *testing.T) {
 	gate := chain(t, render("HOUSE_ALLOW_PORTS=tcp:5223\n"), "resolver_gate")
 	if !strings.Contains(gate, "tcp dport { 443, 465, 993, 5228, 8443 } ct state new") {
 		t.Errorf("an allowed TLS port is still checked:\n%s", gate)
+	}
+	// Exempting TCP 443 from SNI under strict egress falls back to the
+	// direct-IP gate on port 443 instead of leaving port 443 ungated.
+	for _, allow := range []string{"HOUSE_ALLOW_PORTS=tcp:443\n", "HOUSE_ALLOW_PORTS=tcp:400-500\n"} {
+		gate443 := chain(t, render(allow), "resolver_gate")
+		if strings.Contains(gate443, "443,") || strings.Contains(gate443, ", 443") {
+			t.Errorf("%s: 443 still in SNI port set:\n%s", strings.TrimSpace(allow), gate443)
+		}
+		wantDrop := `iifname "eth1" tcp dport 443 ct state new ip daddr != 10.78.0.1 ip daddr != @house_direct_ip_v4 ip daddr != @resolved_house_v4 counter drop`
+		if !strings.Contains(gate443, wantDrop) {
+			t.Errorf("%s: 443 lost direct-IP gate:\n%s", strings.TrimSpace(allow), gate443)
+		}
+	}
+	gate443Priv := chain(t, render("HOUSE_ALLOW_PORTS=tcp:443\nHOUSE_PRIVATE_DNS=on\n"), "resolver_gate")
+	order(t, gate443Priv, "resolver_gate",
+		`iifname "eth1" tcp dport 443 ip daddr @house_private_dns_v4 accept`,
+		`iifname "eth1" tcp dport 443 ct state new ip daddr != 10.78.0.1 ip daddr != @house_direct_ip_v4 ip daddr != @resolved_house_v4 counter drop`)
+	// A manually built Config with whitespace-only DOT_IPS never renders an
+	// empty nft address set.
+	blankDoT := load(t, Options{Net: lab, HouseEnv: "/nonexistent/house.env", SegmentsDir: "/nonexistent"})
+	blankDoT.DoTIPs = "   "
+	if out := blankDoT.Ruleset(labElements); strings.Contains(out, "ip daddr {  }") {
+		t.Errorf("blank DOT_IPS rendered an empty nft set:\n%s", chain(t, out, "output"))
 	}
 
 	for _, bad := range []string{"HOUSE_EGRESS=closed", "HOUSE_ALLOW_PORTS=tcp:0", "HOUSE_ALLOW_PORTS=sctp:5", "HOUSE_ALLOW_PORTS=udp:9-3", "HOUSE_ALLOW_CALL_UDP=yes", "HOUSE_ALLOW_WHATSAPP=maybe"} {
