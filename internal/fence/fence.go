@@ -938,7 +938,9 @@ func (s *scanner) noteEncodedBody(decoded []byte) {
 	bs.placed, bs.place = true, nil
 	bs.noteAll(decoded, "body")
 	for _, sl := range bs.idx.Lives {
-		if bs.keeps(sl) {
+		// A refresh token is allowed only as the plain refresh_token value
+		// on the refresh path, never inside a compressed or escaped body.
+		if bs.keeps(sl) && sl.Kind != refreshKind {
 			continue
 		}
 		if httpwire.Contains(decoded, []byte(sl.Live)) {
@@ -1070,6 +1072,13 @@ func (s *scanner) intakeBody(reserve func(n int64) bool, req *httpwire.Request, 
 	}
 	bud := &scanBudget{reserve: reserve}
 	if len(encs) > 0 {
+		// The refresh endpoint carries the refresh token in the plain body
+		// so the broker can bind it to its slot. An encoded refresh body
+		// cannot be rewritten or bound.
+		if s.refresh {
+			s.refuse(CauseEncodedBody, "", "", "body")
+			return body, nil
+		}
 		// The fence never rewrites it in either case (5.3b): a clean
 		// decode only proves that the compressed bytes can go out as they are.
 		// Each gzip header field gets the scan of the body, one field at a
