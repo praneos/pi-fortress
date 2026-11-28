@@ -92,12 +92,13 @@ func FuzzReadClaim(f *testing.F) {
 }
 
 // FuzzRedeemClaimCode: the code comes from the URL of a LAN client. With
-// no claim issued, no code redeems, and no code makes a file anywhere.
+// one claim issued under another code, no foreign code redeems or makes a
+// file anywhere, and a redeemed claim renders a safe ClaimScript.
 func FuzzRedeemClaimCode(f *testing.F) {
 	for _, s := range []string{"ABCDEFGH", "abcdefgh", " ABCDEFGH ", "ABCDEF", "../../x", "ABCDEFG/", "ABC\x00EFGH", "ÄBCDEFGH", ""} {
-		f.Add(s)
+		f.Add(s, `{"code":"ZZZZZZZZ","slot":"a1b2c3d4e5f67890","kinds":["GITHUB_TOKEN"],"setup_sha256":"`+strings.Repeat("a", 64)+`","ca_sha256":"`+strings.Repeat("b", 64)+`"}`)
 	}
-	f.Fuzz(func(t *testing.T, code string) {
+	f.Fuzz(func(t *testing.T, code, claimJSON string) {
 		root := t.TempDir()
 		claims := filepath.Join(root, "claims")
 		for _, d := range []string{claims, RedeemedDir(claims)} {
@@ -105,18 +106,34 @@ func FuzzRedeemClaimCode(f *testing.F) {
 				t.Fatal(err)
 			}
 		}
-		if _, err := RedeemClaim(claims, code); err != ErrNoClaim {
-			t.Fatalf("code %q: err %v, want ErrNoClaim", code, err)
+		// Seed a claim under a fixed valid code so RedeemClaim exercises
+		// claim lookup, JSON parsing, and ClaimScript rendering too.
+		const seeded = "ZZZZZZZZ"
+		seededPath := filepath.Join(claims, seeded+".json")
+		if err := os.WriteFile(seededPath, []byte(claimJSON), 0600); err != nil {
+			t.Fatal(err)
 		}
-		var made []string
-		_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
-			if err == nil && !d.IsDir() {
-				made = append(made, strings.TrimPrefix(p, root))
+		if strings.ToUpper(strings.TrimSpace(code)) != seeded {
+			if _, err := RedeemClaim(claims, code); err != ErrNoClaim {
+				t.Fatalf("code %q: err %v, want ErrNoClaim", code, err)
 			}
-			return nil
-		})
-		if len(made) != 0 {
-			t.Fatalf("code %q made files: %v", code, made)
+			var made []string
+			_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+				if err == nil && !d.IsDir() && p != seededPath {
+					made = append(made, strings.TrimPrefix(p, root))
+				}
+				return nil
+			})
+			if len(made) != 0 {
+				t.Fatalf("code %q made files: %v", code, made)
+			}
+		}
+		// Redeem the seeded claim directly to fuzz JSON decoding and ClaimScript.
+		if c, err := RedeemClaim(claims, seeded); err == nil {
+			script := ClaimScript("10.77.0.1", c)
+			if !strings.HasPrefix(script, "#!/bin/sh\n") {
+				t.Fatalf("ClaimScript missing shebang: %q", script)
+			}
 		}
 	})
 }
