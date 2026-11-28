@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"pi-fortress/internal/admin"
 	"pi-fortress/internal/audit"
@@ -108,7 +109,7 @@ func runRestore(args []string, stdout, stderr io.Writer) int {
 	}
 	arc, err := backup.Read(r)
 	if err != nil {
-		return fail(stderr, fmt.Errorf("pf restore: %w", err))
+		return fail(stderr, fmt.Errorf("pf restore: %s", cleanTerm(err.Error())))
 	}
 	pol := *policy
 	if pol == "" {
@@ -141,26 +142,26 @@ func runRestore(args []string, stdout, stderr io.Writer) int {
 	}
 	plan, err := arc.Plan(*etc, pol)
 	if err != nil {
-		return fail(stderr, fmt.Errorf("pf restore: %w", err))
+		return fail(stderr, fmt.Errorf("pf restore: %s", cleanTerm(err.Error())))
 	}
 
-	fmt.Fprintf(stdout, "archive taken %s on %s", arc.Manifest.Taken, arc.Manifest.Host)
+	fmt.Fprintf(stdout, "archive taken %s on %s", cleanTerm(arc.Manifest.Taken), cleanTerm(arc.Manifest.Host))
 	if arc.Manifest.Revision != "" {
-		fmt.Fprintf(stdout, " by pf %.12s", arc.Manifest.Revision)
+		fmt.Fprintf(stdout, " by pf %.12s", cleanTerm(arc.Manifest.Revision))
 		if arc.Manifest.Dirty {
 			fmt.Fprint(stdout, " (modified tree)")
 		}
 	}
 	fmt.Fprintln(stdout)
 	for _, w := range plan.Warnings {
-		fmt.Fprintln(stdout, "warning: "+w)
+		fmt.Fprintln(stdout, "warning: "+cleanTerm(w))
 	}
 	for _, c := range plan.Changes {
-		fmt.Fprintf(stdout, "  %-8s %s\n", c.Kind, c.Path)
+		fmt.Fprintf(stdout, "  %-8s %s\n", cleanTerm(c.Kind), cleanTerm(c.Path))
 	}
 	changed := plan.Changed()
 	for _, e := range arc.Manifest.Excluded {
-		fmt.Fprintf(stdout, "  not in this archive: %s -> %s\n", e.What, e.Redo)
+		fmt.Fprintf(stdout, "  not in this archive: %s -> %s\n", cleanTerm(e.What), cleanTerm(e.Redo))
 	}
 	if !*apply {
 		fmt.Fprintf(stdout, "%d files would change; nothing written. Re-run with -apply.\n", len(changed))
@@ -169,10 +170,22 @@ func runRestore(args []string, stdout, stderr io.Writer) int {
 	done, aerr := plan.Apply()
 	logRestore(*in, arc, done, aerr)
 	if aerr != nil {
-		return fail(stderr, fmt.Errorf("pf restore: wrote %d of %d files: %w", len(done), len(changed), aerr))
+		return fail(stderr, fmt.Errorf("pf restore: wrote %d of %d files: %s", len(done), len(changed), cleanTerm(aerr.Error())))
 	}
 	fmt.Fprintf(stdout, "%d files written. Run pf apply to compile and load them.\n", len(done))
 	return 0
+}
+
+// cleanTerm replaces ASCII and C1 control runes so untrusted strings
+// from an archive cannot send escape sequences or fake output lines to
+// the terminal.
+func cleanTerm(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			return '?'
+		}
+		return r
+	}, s)
 }
 
 // logRestore is the first CLI path that writes to the audit log. Restore

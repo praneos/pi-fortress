@@ -325,6 +325,16 @@ func TestReadRefusesAPathOutsideTheSet(t *testing.T) {
 		"etc/mullvad.conf",
 		"etc/segments.d/../../x.env",
 		"etc/segments.d/deep/x.env",
+		"etc/segments.d/.env",
+		"etc/segments.d/Lab.env",
+		"etc/segments.d/1lab.env",
+		"etc/segments.d/-lab.env",
+		"etc/segments.d/lab name.env",
+		"etc/segments.d/lab.extra.env",
+		"etc/segments.d/a1234567890123456.env",
+		"etc/segments.d/lab\x1b[31m.env",
+		"etc/segments.d/lab\n.env",
+		"etc/segments.d/lab\x07.env",
 		"policy/../etc/net.env",
 	}
 	for _, name := range bad {
@@ -338,7 +348,10 @@ func TestReadRefusesAPathOutsideTheSet(t *testing.T) {
 			}
 		})
 	}
-	for _, good := range []string{"etc/net.env", "etc/segments.d/lab.env", "policy/sources.json", "policy/alert.url", ManifestName} {
+	if safeName("etc/segments.d/lab\x00.env") {
+		t.Fatal("safeName accepted a NUL byte in a segment env name")
+	}
+	for _, good := range []string{"etc/net.env", "etc/segments.d/lab.env", "etc/segments.d/lab-2.env", "etc/segments.d/lab_2.env", "etc/segments.d/a123456789012345.env", "policy/sources.json", "policy/alert.url", ManifestName} {
 		if !safeName(good) {
 			t.Errorf("safeName rejected %q", good)
 		}
