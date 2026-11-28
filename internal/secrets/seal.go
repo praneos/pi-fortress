@@ -205,6 +205,7 @@ func (h Header) derive(passphrase []byte) (cipher.AEAD, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer clear(key)
 	blk, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
