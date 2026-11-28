@@ -222,6 +222,11 @@ func (b *Broker) Handle(ctx context.Context, conn net.Conn) error {
 		_ = writeErr(conn, 403, "403 Forbidden", "ssrf\n")
 		return ErrSSRF
 	}
+	if !fake && !isEcho(p.OrigDst) && !echoHost(p.SNI, "") && b.Blocked.Has(p.OrigDst.Addr().String()) {
+		_ = b.Logs.Strip(jsonl.Strip{Host: p.OrigDst.Addr().String(), Where: "host", Rule: "blocklist", ClientIP: clientIP(p)})
+		_ = writeErr(conn, 403, "403 Forbidden", "blocked\n")
+		return ErrSSRF
+	}
 	// Slots belong to the agent segment. A preamble with a source at a
 	// different location never reaches the fence, for example a house client
 	// behind a misrouted redirect. A preamble that names no source at all
@@ -262,11 +267,9 @@ func (b *Broker) Handle(ctx context.Context, conn net.Conn) error {
 	// Pre-dial: the origin is fixed for this connection (OrigDst + SNI).
 	// Thus start the origin handshake now, in parallel with the parse of the
 	// first client request, not after it. Echo fixtures get a local answer
-	// and must never dial. Paranoid refuses an unlisted SNI below. Thus
-	// nothing predials for these. For a fake destination, the predial is
-	// also the broker's own lookup. Thus the broker also does not
-	// resolve a listed name, which admit refuses below.
-	if !isEcho(p.OrigDst) && !echoHost(p.SNI, "") && (!b.paranoidFor(p) || b.forwardAllowed(p.SNI)) && (!fake || !b.Blocked.Has(p.SNI)) {
+	// and must never dial. Paranoid refuses an unlisted SNI below, and admit
+	// refuses a listed SNI below. Thus nothing predials for these.
+	if !isEcho(p.OrigDst) && !echoHost(p.SNI, "") && (!b.paranoidFor(p) || b.forwardAllowed(p.SNI)) && !b.Blocked.Has(p.SNI) {
 		up.startPredial(ctx)
 	}
 	for {

@@ -621,3 +621,36 @@ func TestHopByHopFieldsDropped(t *testing.T) {
 		})
 	}
 }
+
+// A non-fake connection with a blocked SNI or a blocked destination address
+// must never predial or dial the upstream.
+func TestNonFakeBlockedSNIOrDestNeverDials(t *testing.T) {
+	t.Run("blocked sni does not predial", func(t *testing.T) {
+		b, _ := testBroker(t)
+		b.Blocked = blocklist.New("phish.example")
+		var dialed atomic.Bool
+		b.DialTLS = noDial(&dialed)
+		p := preamble.Preamble{SNI: "phish.example", OrigDst: netip.MustParseAddrPort("93.184.216.34:443")}
+		if body := roundtrip(t, b, p, "GET / HTTP/1.1\r\nHost: cdn.example\r\n\r\n"); body != "blocked\n" {
+			t.Fatalf("body=%q", body)
+		}
+		if dialed.Load() {
+			t.Fatal("broker dialed upstream for blocked SNI")
+		}
+	})
+
+	t.Run("blocked destination address refused before dial", func(t *testing.T) {
+		b, _ := testBroker(t)
+		b.Blocked = blocklist.New("93.184.216.34")
+		var dialed atomic.Bool
+		b.DialTLS = noDial(&dialed)
+		p := preamble.Preamble{SNI: "cdn.example", OrigDst: netip.MustParseAddrPort("93.184.216.34:443")}
+		body, err := refusedAtPreamble(t, b, p)
+		if body != "blocked\n" || !errors.Is(err, ErrSSRF) {
+			t.Fatalf("body=%q err=%v", body, err)
+		}
+		if dialed.Load() {
+			t.Fatal("broker dialed upstream for blocked destination address")
+		}
+	})
+}

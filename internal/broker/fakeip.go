@@ -274,7 +274,7 @@ func (b *Broker) dialName(ctx context.Context, name string, port uint16, sni, ip
 	audited := false
 	for _, a := range addrs {
 		dst := netip.AddrPortFrom(a.Unmap(), port)
-		if !dst.Addr().Is4() || !dest.Allowed(dst) {
+		if !dst.Addr().Is4() || !dest.Allowed(dst) || isEcho(dst) {
 			continue
 		}
 		asn, eye := b.Eyeball.Match(name, dst.Addr())
