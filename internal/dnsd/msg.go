@@ -774,7 +774,9 @@ func stripOPT(msg []byte) ([]byte, bool) {
 		if typ != optType {
 			continue
 		}
-		if i != len(msg) {
+		// Keep an OPT record that carries a non-zero extended RCODE
+		// (RFC 6891 section 6.1.3): stripping it would change the RCODE.
+		if i != len(msg) || msg[j+4] != 0 {
 			return msg, false
 		}
 		out := make([]byte, start)
