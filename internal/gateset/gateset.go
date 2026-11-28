@@ -42,6 +42,9 @@ func Public(addrs []netip.Addr) []netip.Addr {
 	out := addrs[:0]
 next:
 	for _, a := range addrs {
+		if !a.IsValid() {
+			continue
+		}
 		a = a.Unmap()
 		if a.IsPrivate() || a.IsLoopback() || a.IsLinkLocalUnicast() || a.IsMulticast() || a.IsUnspecified() {
 			continue
@@ -123,10 +126,16 @@ func (n *Cmd) run(arg string) error {
 
 func v4Elems(addrs []netip.Addr) string {
 	elems := make([]string, 0, len(addrs))
+	seen := make(map[netip.Addr]struct{}, len(addrs))
 	for _, a := range addrs {
-		if a.Is4() {
-			elems = append(elems, a.String())
+		if !a.Is4() {
+			continue
 		}
+		if _, dup := seen[a]; dup {
+			continue
+		}
+		seen[a] = struct{}{}
+		elems = append(elems, a.String())
 	}
 	return strings.Join(elems, ", ")
 }

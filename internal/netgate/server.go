@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"pi-fortress/internal/gateset"
 	"pi-fortress/internal/nfq"
 )
 
@@ -53,6 +54,9 @@ type Config struct {
 	// ctTimeout and ctMax are the constants of ct.go, the same way.
 	ctTimeout time.Duration
 	ctMax     int
+	// firstWait limits the wait for the first message of an accepted
+	// connection. New sets it to firstMsgWait. A test can make it small.
+	firstWait time.Duration
 }
 
 // sock is one listening socket: its file, the one peer that may use it,
@@ -97,6 +101,11 @@ func New(cfg Config) (*Server, error) {
 	if !tableName.MatchString(cfg.Table) {
 		return nil, fmt.Errorf("netgate: nft table %q", cfg.Table)
 	}
+	for _, set := range cfg.Sets {
+		if !gateset.IsResolverSet(set) || len(set) > maxSetName {
+			return nil, fmt.Errorf("netgate: gate set %q is not a resolver set", set)
+		}
+	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
@@ -111,6 +120,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.ctTimeout == 0 {
 		cfg.ctTimeout, cfg.ctMax = ctTimeout, ctMax
+	}
+	if cfg.firstWait == 0 {
+		cfg.firstWait = firstMsgWait
 	}
 	s := &Server{
 		cfg:    cfg,
@@ -148,6 +160,10 @@ const ctConns = 4
 // pf dns (gateConns) and one SNI relay for each queue, with spare room
 // for the connections of a pf dns that just stopped.
 const dnsConns = 64
+
+// firstMsgWait limits how long an accepted connection may remain silent before
+// sending its first message.
+const firstMsgWait = 5 * time.Second
 
 // Run listens until ctx ends. It returns an error if a socket does not
 // open, or if an accept loop fails.
@@ -257,12 +273,20 @@ func (s *Server) serve(k *sock, c *net.UnixConn) {
 		s.refuse("%s: peer uid %d gid %d refused; the client is uid %d gid %d", k.name, uid, gid, k.peer.UID, k.peer.GID)
 		return
 	}
+	if err := c.SetReadDeadline(time.Now().Add(s.cfg.firstWait)); err != nil {
+		s.refuse("%s: %v", k.name, err)
+		return
+	}
 	buf := make([]byte, k.buf)
 	first, err := readMsg(c, buf)
 	if err != nil {
 		if !errors.Is(err, io.EOF) {
 			s.refuse("%s: %v", k.name, err)
 		}
+		return
+	}
+	if err := c.SetReadDeadline(time.Time{}); err != nil {
+		s.refuse("%s: %v", k.name, err)
 		return
 	}
 	k.serve(c, first, buf)
