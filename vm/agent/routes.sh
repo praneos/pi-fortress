@@ -116,7 +116,7 @@ ca_extends() {
       continue
     fi
     if openssl x509 -noout -ext basicConstraints -in "${f}" 2>/dev/null | grep -q 'CA:TRUE' \
-       && openssl verify -CAfile "${trusted}" "${f}" >/dev/null 2>&1; then
+       && openssl verify -no-CApath -no-CAstore -CAfile "${trusted}" "${f}" >/dev/null 2>&1; then
       keys+="$(openssl x509 -noout -pubkey -in "${f}" | sha256sum | awk '{print $1}')"$'\n'
       continue
     fi

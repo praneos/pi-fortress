@@ -207,6 +207,21 @@ EOF
     [[ "${out}" == *"not the pinned"* ]] || fail "${bad}: the refusal was not logged: ${out}"
   done
 
+  # A CA certificate signed by a root in the default system CA directory
+  # (SSL_CERT_DIR) must not pass ca_extends when only root a is pinned.
+  ossl req -new -config "${k}/cnf" -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+    -keyout "${k}/sysint.key" -subj "/CN=system intermediate" -out "${k}/sysint.csr"
+  ossl x509 -req -in "${k}/sysint.csr" -CA "${k}/c.pem" -CAkey "${k}/c.key" -set_serial 4 -days 2 \
+    -extfile "${k}/cnf" -extensions ca -out "${k}/sysint.pem"
+  mkdir -p "${k}/sysstore"
+  cp "${k}/c.pem" "${k}/sysstore/c.pem"
+  ossl rehash "${k}/sysstore"
+  set_of "${k}/a.pem" "${k}/sysint.pem" >"${k}/syschain.pem"
+  out="$(SSL_CERT_DIR="${k}/sysstore" rot "${t}/syschain" "${k}/a.pem" "${k}/syschain.pem")"
+  cmp -s "${k}/a.pem" "${t}/syschain/etc/egress-ca.pem" || fail "syschain: a CA chaining to SSL_CERT_DIR replaced the pinned root: ${out}"
+  ! grep -q '^CA_SHA256=' "${t}/syschain/etc/agent.env" 2>/dev/null || fail "syschain: the pin moved: ${out}"
+  [[ "${out}" == *"not the pinned"* ]] || fail "syschain: the refusal was not logged: ${out}"
+
   # trust_ca puts each cert in the store as its own file, and removes the
   # files of a cert that left the set.
   (
