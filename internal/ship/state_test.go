@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -100,14 +101,14 @@ func TestSnapshotLeavesOutSecretsKeysTrustRootsAndShipBookkeeping(t *testing.T) 
 	root := t.TempDir()
 	etc, lib := filepath.Join(root, "etc"), filepath.Join(root, "lib")
 	kept := map[string]string{
-		"etc/net.env":                "PI_IP=10.77.0.1\n",
-		"etc/broker/secrets.expires": "slot=2026-12-01\n",
-		"lib/engine/ca-cert.pem":     "public cert\n",
-		"lib/www/index.html":         "page\n",
+		"etc/net.env":            "PI_IP=10.77.0.1\n",
+		"lib/engine/ca-cert.pem": "public cert\n",
+		"lib/www/index.html":     "page\n",
 	}
 	left := []string{
-		"etc/broker/secrets.env", "etc/broker/secrets.env.lock", "etc/broker/.secrets.env.123", "etc/broker/secrets.disabled",
-		"etc/secrets.env", "etc/mullvad.conf", "etc/allowed_signers", "etc/release-signers", "etc/lab",
+		"etc/broker/secrets.env", "etc/broker/secrets.env.lock", "etc/broker/.secrets.env.123", "etc/broker/secrets.disabled", "etc/broker/secrets.expires",
+		"etc/secrets.env", "etc/secrets.disabled", "etc/secrets.expires", "etc/alert.url",
+		"etc/mullvad.conf", "etc/allowed_signers", "etc/release-signers", "etc/lab",
 		"etc/agent-env-a1.sh", "etc/agent-credentials-a1.json",
 		"lib/engine/ca.pem", "lib/engine/ca-next.pem", "lib/engine/ca-old.pem", "lib/engine/ca-link.pem", "lib/mitm/mitmproxy-ca.pem", "lib/www/claims/ledger.jsonl", "lib/www/claims-redeemed/ledger.jsonl",
 		"lib/alert.offset", "lib/alert.last", "lib/observe.json", "lib/observe/observe.json", "lib/observe/dns.offset", "lib/house.leases", "lib/monitor/x.json",
@@ -151,10 +152,13 @@ func TestRestoreSkipsWhatAnOlderSnapshotStillCarries(t *testing.T) {
 	root := t.TempDir()
 	etc, lib := filepath.Join(root, "etc"), filepath.Join(root, "lib")
 	raw := stateTar(t, map[string]string{
-		"etc/net.env":            "PI_IP=10.77.0.1\n",
-		"etc/broker/secrets.env": "pf_x_CLAUDE_OAT=deleted-since\n",
-		"lib/engine/ca.pem":      "old ca key\n",
-		"lib/ship.version":       "1\n",
+		"etc/net.env":                "PI_IP=10.77.0.1\n",
+		"etc/alert.url":              "https://hooks.example/old\n",
+		"etc/secrets.expires":        "slot 1700000000\n",
+		"etc/broker/secrets.expires": "slot 1700000000\n",
+		"etc/broker/secrets.env":     "pf_x_CLAUDE_OAT=deleted-since\n",
+		"lib/engine/ca.pem":          "old ca key\n",
+		"lib/ship.version":           "1\n",
 	})
 	write(t, filepath.Join(lib, "ship.version"), "500\n")
 	if err := RestoreState(etc, lib, raw); err != nil {
@@ -163,13 +167,126 @@ func TestRestoreSkipsWhatAnOlderSnapshotStillCarries(t *testing.T) {
 	if got := read(t, filepath.Join(etc, "net.env")); got != "PI_IP=10.77.0.1\n" {
 		t.Fatalf("net.env = %q", got)
 	}
-	for _, p := range []string{"etc/broker/secrets.env", "lib/engine/ca.pem"} {
+	for _, p := range []string{"etc/alert.url", "etc/secrets.expires", "etc/broker/secrets.expires", "etc/broker/secrets.env", "lib/engine/ca.pem"} {
 		if _, err := os.Stat(filepath.Join(root, p)); err == nil {
 			t.Errorf("%s was put back from an old snapshot", p)
 		}
 	}
 	if got := read(t, filepath.Join(lib, "ship.version")); got != "500\n" {
 		t.Fatalf("restore moved the floor: %q", got)
+	}
+}
+
+func TestSnapshotSkipsSymlinksFIFOsAndSwappedDirs(t *testing.T) {
+	root := t.TempDir()
+	etc, lib, outside := filepath.Join(root, "etc"), filepath.Join(root, "lib"), filepath.Join(root, "outside")
+	write(t, filepath.Join(outside, "secret"), "outside-data\n")
+	write(t, filepath.Join(etc, "net.env"), "PI_IP=10.77.0.1\n")
+	write(t, filepath.Join(lib, "dns", "keep"), "keep\n")
+	write(t, filepath.Join(lib, "swapdir", "inside"), "inside\n")
+	if err := os.Symlink(filepath.Join(outside, "secret"), filepath.Join(etc, "link.env")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(lib, "dirlink")); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(lib, "pipe"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	swappedDir, swappedFile := false, false
+	testHookSnapshot = func(stage, p string) {
+		switch {
+		case stage == "dir" && filepath.Base(p) == "swapdir" && !swappedDir:
+			swappedDir = true
+			if err := os.Rename(p, p+".moved"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, p); err != nil {
+				t.Fatal(err)
+			}
+		case stage == "file" && filepath.Base(p) == "keep" && !swappedFile:
+			swappedFile = true
+			os.Remove(p)
+			if err := os.Symlink(filepath.Join(outside, "secret"), p); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	t.Cleanup(func() { testHookSnapshot = nil })
+
+	raw, err := SnapshotState(etc, lib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !swappedDir || !swappedFile {
+		t.Fatalf("hooks did not run: swappedDir=%v swappedFile=%v", swappedDir, swappedFile)
+	}
+	got := map[string]string{}
+	tr := tar.NewReader(bytes.NewReader(raw))
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hdr.Typeflag == tar.TypeReg {
+			body, err := io.ReadAll(tr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got[hdr.Name] = string(body)
+		}
+	}
+	if got["etc/net.env"] != "PI_IP=10.77.0.1\n" {
+		t.Fatalf("etc/net.env = %q", got["etc/net.env"])
+	}
+	for _, skip := range []string{"etc/link.env", "lib/dirlink/secret", "lib/pipe", "lib/swapdir/secret", "lib/dns/keep"} {
+		if _, ok := got[skip]; ok {
+			t.Errorf("%s should have been skipped", skip)
+		}
+	}
+}
+
+func TestSnapshotHandlesLiveGrowingFile(t *testing.T) {
+	root := t.TempDir()
+	etc, lib := filepath.Join(root, "etc"), filepath.Join(root, "lib")
+	target := filepath.Join(lib, "dns", "state")
+	write(t, target, "initial\n")
+
+	grew := false
+	testHookSnapshot = func(stage, p string) {
+		if stage != "read" || p != target || grew {
+			return
+		}
+		grew = true
+		f, err := os.OpenFile(p, os.O_WRONLY|os.O_APPEND, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if _, err := f.WriteString("appended-while-reading\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { testHookSnapshot = nil })
+
+	raw, err := SnapshotState(etc, lib)
+	if err != nil {
+		t.Fatalf("SnapshotState failed on growing file: %v", err)
+	}
+	if !grew {
+		t.Fatal("read hook did not run")
+	}
+	out := filepath.Join(root, "out")
+	if err := RestoreState(filepath.Join(out, "etc"), filepath.Join(out, "lib"), raw); err != nil {
+		t.Fatalf("RestoreState failed: %v", err)
+	}
+	want := "initial\nappended-while-reading\n"
+	if got := read(t, filepath.Join(out, "lib", "dns", "state")); got != want {
+		t.Fatalf("restored = %q, want %q", got, want)
 	}
 }
 

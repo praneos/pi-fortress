@@ -201,8 +201,9 @@ func pruneReleases(root string, keep int) error {
 // restore must never move these backwards without the knowledge of the installer.
 var stateSkip = map[string][]string{
 	"etc": {
-		"secrets.env*", ".secrets.env*", "secrets.disabled",
-		"broker/secrets.env*", "broker/.secrets.env*", "broker/secrets.disabled",
+		"secrets.env*", ".secrets.env*", "secrets.disabled", "secrets.expires",
+		"broker/secrets.env*", "broker/.secrets.env*", "broker/secrets.disabled", "broker/secrets.expires",
+		"alert.url",
 		"mullvad.conf", "wireguard",
 		"allowed_signers", "release-signers", "pfship.pub",
 		"agent-env-*.sh", "agent-credentials-*.json",
@@ -253,51 +254,135 @@ func SnapshotState(etcDir, libDir string) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// maxSnapshotFile bounds one file copied into state.tar. Each file is
+// read into memory before its tar header is written, so a live file that
+// grows or shrinks during the snapshot cannot cause a header/body size
+// mismatch.
+const maxSnapshotFile = 64 << 20
+
+// testHookSnapshot runs during SnapshotState between Lstat and the open
+// that relies on it. Tests use it to swap a symlink or grow a file in
+// that window.
+var testHookSnapshot func(stage, path string)
+
 func snapshotAdd(tw *tar.Writer, root, prefix string) error {
-	return filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer r.Close()
+	return snapshotDir(tw, r, root, prefix, "")
+}
+
+func snapshotDir(tw *tar.Writer, dirRoot *os.Root, dirPath, prefix, relDir string) error {
+	f, err := dirRoot.Open(".")
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	ents, err := f.ReadDir(-1)
+	f.Close()
+	if err != nil {
+		return err
+	}
+	sort.Slice(ents, func(i, j int) bool { return ents[i].Name() < ents[j].Name() })
+	for _, e := range ents {
+		name := e.Name()
+		rel := name
+		if relDir != "" {
+			rel = relDir + "/" + name
+		}
+		if stateSkipped(prefix, rel) {
+			continue
+		}
+		full := filepath.Join(dirPath, name)
+		st, err := dirRoot.Lstat(name)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
-				return nil
+				continue
 			}
 			return err
 		}
-		if p == root {
-			return nil
+		if st.Mode()&fs.ModeSymlink != 0 {
+			continue
 		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
-			return err
-		}
-		rel = filepath.ToSlash(rel)
-		if stateSkipped(prefix, rel) {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		name := prefix + "/" + rel
+		tarName := prefix + "/" + rel
 		switch {
-		case d.IsDir():
-			return tw.WriteHeader(&tar.Header{Name: name + "/", Mode: 0700, ModTime: info.ModTime(), Typeflag: tar.TypeDir})
-		case info.Mode().IsRegular():
-			if err := tw.WriteHeader(&tar.Header{Name: name, Mode: int64(info.Mode().Perm()), Size: info.Size(), ModTime: info.ModTime(), Typeflag: tar.TypeReg}); err != nil {
+		case st.IsDir():
+			if testHookSnapshot != nil {
+				testHookSnapshot("dir", full)
+			}
+			sub, err := dirRoot.OpenRoot(name)
+			if err != nil {
+				if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENOTDIR) {
+					continue
+				}
+				if st2, lerr := dirRoot.Lstat(name); errors.Is(lerr, fs.ErrNotExist) || (lerr == nil && (st2.Mode()&fs.ModeSymlink != 0 || !st2.IsDir())) {
+					continue
+				}
 				return err
 			}
-			f, err := os.Open(p)
+			if sameAs(sub, st) != nil {
+				sub.Close()
+				continue
+			}
+			if err := tw.WriteHeader(&tar.Header{Name: tarName + "/", Mode: 0700, ModTime: st.ModTime(), Typeflag: tar.TypeDir}); err != nil {
+				sub.Close()
+				return err
+			}
+			err = snapshotDir(tw, sub, full, prefix, rel)
+			sub.Close()
 			if err != nil {
 				return err
 			}
-			_, err = io.Copy(tw, f)
-			f.Close()
-			return err
-		default:
-			return nil
+		case st.Mode().IsRegular():
+			if testHookSnapshot != nil {
+				testHookSnapshot("file", full)
+			}
+			rf, err := dirRoot.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+			if err != nil {
+				if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ELOOP) {
+					continue
+				}
+				if st2, lerr := dirRoot.Lstat(name); errors.Is(lerr, fs.ErrNotExist) || (lerr == nil && !st2.Mode().IsRegular()) {
+					continue
+				}
+				return err
+			}
+			fi, err := rf.Stat()
+			if err != nil {
+				rf.Close()
+				return err
+			}
+			if !fi.Mode().IsRegular() {
+				rf.Close()
+				continue
+			}
+			if testHookSnapshot != nil {
+				testHookSnapshot("read", full)
+			}
+			data, err := io.ReadAll(io.LimitReader(rf, maxSnapshotFile+1))
+			rf.Close()
+			if err != nil {
+				return err
+			}
+			if int64(len(data)) > maxSnapshotFile {
+				return fmt.Errorf("state snapshot: %s exceeds %d bytes", tarName, maxSnapshotFile)
+			}
+			if err := tw.WriteHeader(&tar.Header{Name: tarName, Mode: int64(fi.Mode().Perm()), Size: int64(len(data)), ModTime: fi.ModTime(), Typeflag: tar.TypeReg}); err != nil {
+				return err
+			}
+			if _, err := tw.Write(data); err != nil {
+				return err
+			}
 		}
-	})
+	}
+	return nil
 }
 
 // RestoreState writes a SnapshotState tar back under etcDir and libDir,
