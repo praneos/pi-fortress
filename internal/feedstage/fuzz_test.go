@@ -85,3 +85,46 @@ func FuzzFilterReport(f *testing.F) {
 		}
 	})
 }
+
+// FuzzCheckList: CheckList enforces trailing newline, max line count,
+// canonical CheckLine syntax, and uniqueness across all lines.
+func FuzzCheckList(f *testing.F) {
+	f.Add(uint8(0), []byte("1.2.3.4\n1.2.4.0/24\n"), uint8(10))
+	f.Add(uint8(1), []byte("ads.example.com\n1.2.3.4\n"), uint8(10))
+	f.Add(uint8(2), []byte("ads.example.com\nads.example.com\n"), uint8(10))
+	f.Add(uint8(0), []byte("1.2.3.4"), uint8(10))
+	f.Fuzz(func(t *testing.T, k uint8, text []byte, capLines uint8) {
+		kind := Kind(k % 3)
+		limit := int(capLines) + 1
+		got, err := CheckList(kind, text, limit)
+		if err != nil {
+			return
+		}
+		if len(got) > limit {
+			t.Fatalf("returned %d lines over cap %d", len(got), limit)
+		}
+		seen := make(map[string]struct{}, len(got))
+		for _, line := range got {
+			if why := CheckLine(kind, line); why != "" {
+				t.Fatalf("CheckList accepted bad line %q: %s", line, why)
+			}
+			if _, dup := seen[line]; dup {
+				t.Fatalf("CheckList accepted duplicate line %q", line)
+			}
+			seen[line] = struct{}{}
+		}
+	})
+}
+
+// FuzzCheckMap: CheckMap never panics and enforces line limits, tab
+// separation, known items, and valid feed IDs.
+func FuzzCheckMap(f *testing.F) {
+	f.Add([]byte("ads.example.com\tfeed_a\n"), uint8(10))
+	f.Add([]byte("unknown.example\tfeed_a\n"), uint8(10))
+	f.Add([]byte("ads.example.com\t../evil\n"), uint8(10))
+	items := map[string]struct{}{"ads.example.com": {}, "1.2.3.4": {}}
+	ids := map[string]bool{"feed_a": true, "feed_b": true}
+	f.Fuzz(func(t *testing.T, text []byte, capLines uint8) {
+		_ = CheckMap(text, items, ids, int(capLines)+1)
+	})
+}
