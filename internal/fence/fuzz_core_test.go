@@ -58,7 +58,7 @@ func FuzzCoreInjects(f *testing.F) {
 		// known size up to maxBodyBuf (plan). It refuses a placeholder in a
 		// buffered body at the start. In a streamed body, the copy ends at
 		// the placeholder.
-		buffered := IsOAuthPath(req.Target) || (!req.Chunked && req.ContentLength >= 0 && req.ContentLength <= maxBodyBuf)
+		buffered := IsOAuthPath(req.Target) || (req.Chunked && hasJSONContentType(req)) || (!req.Chunked && req.ContentLength >= 0 && req.ContentLength <= maxBodyBuf)
 		_, _, err = DecideStream(Ctx{SNI: "api.anthropic.com", TokenRE: re}, req, pol, canarySlots())
 		if mode == 0 || (mode == 1 && buffered) {
 			var ref *RefusedError

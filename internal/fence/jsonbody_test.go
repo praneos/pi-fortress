@@ -1,10 +1,12 @@
 package fence
 
 import (
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
 
+	"pi-fortress/internal/httpwire"
 	"pi-fortress/internal/secrets"
 )
 
@@ -91,4 +93,63 @@ func TestJSONEscapedCleanBodyForwardedByteIdentical(t *testing.T) {
 	if got := wireOf(t, req); got != raw {
 		t.Fatalf("body rewritten:\ngot  %q\nwant %q", got, raw)
 	}
+}
+
+// A stray unmatched quote before a real JSON string must not invert quote
+// parity and hide later escaped strings, either at top level or inside a
+// decoded string.
+func TestJSONEscapedStrayQuoteDoesNotHideEscapedString(t *testing.T) {
+	esc := `\u0070\u0066\u005fa1b2c3d4e5f67890\u005fGITHUB_TOKEN`
+	for name, body := range map[string]string{
+		"line comment quote":     "// \"\n{\"note\":\"" + esc + "\"}",
+		"block comment quote":    `/* " */ {"note":"` + esc + `"}`,
+		"bad escape before real": `"\x"{"note":"` + esc + `"}`,
+		"newline and esc quote":  "\"\n\\\"" + esc + "\"",
+		"nested stray quote":     `{"msg":"prefix \" and {\"note\":\"\\u0070f_a1b2c3d4e5f67890_GITHUB_TOKEN\"}"}`,
+		"ndjson after stray":     "{\"ok\":1} \" \"" + esc + "\"",
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := parseReq(t, jsonPost("api.github.com", "application/json", body))
+			_, err := Decide(Ctx{SNI: "api.github.com", TokenRE: mustRE(t)}, req, loadPol(t), labSlots())
+			rs := refusalsOf(t, err)
+			if len(rs) != 1 || rs[0].Cause != CauseOutsideHeader || !strings.EqualFold(rs[0].Slot, "a1b2c3d4e5f67890") || rs[0].Where != "body" {
+				t.Fatalf("%+v", rs)
+			}
+		})
+	}
+}
+
+// A chunked JSON request buffers up to maxBodyBuf so the JSON escape scan
+// inspects it before forwarding. A chunked JSON body past maxBodyBuf fails
+// with ErrBodyLimit.
+func TestChunkedJSONEscapedBodyRefused(t *testing.T) {
+	chunkedJSON := func(host, body string) string {
+		return "POST /x HTTP/1.1\r\nHost: " + host + "\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n" + chunked(body)
+	}
+	t.Run("escaped placeholder", func(t *testing.T) {
+		esc := `\u0070\u0066\u005fa1b2c3d4e5f67890\u005fGITHUB_TOKEN`
+		req := parseReq(t, chunkedJSON("api.github.com", `{"note":"`+esc+`"}`))
+		_, err := Decide(Ctx{SNI: "api.github.com", TokenRE: mustRE(t)}, req, loadPol(t), labSlots())
+		rs := refusalsOf(t, err)
+		if len(rs) != 1 || rs[0].Cause != CauseOutsideHeader || !strings.EqualFold(rs[0].Slot, "a1b2c3d4e5f67890") || rs[0].Where != "body" {
+			t.Fatalf("%+v", rs)
+		}
+	})
+	t.Run("escaped live token", func(t *testing.T) {
+		tok := `\u0067hp_` + strings.Repeat("D", 36)
+		req := parseReq(t, chunkedJSON("example.com", `{"note":"`+tok+`"}`))
+		_, err := Decide(Ctx{SNI: "example.com", TokenRE: mustRE(t)}, req, loadPol(t), labSlots())
+		rs := refusalsOf(t, err)
+		if len(rs) != 1 || rs[0].Cause != CauseEncodedBodyToken || rs[0].Where != "body" {
+			t.Fatalf("%+v", rs)
+		}
+	})
+	t.Run("overflow", func(t *testing.T) {
+		big := `{"pad":"` + strings.Repeat("a", maxBodyBuf) + `"}`
+		req := parseReq(t, chunkedJSON("example.com", big))
+		_, err := Decide(Ctx{SNI: "example.com", TokenRE: mustRE(t)}, req, loadPol(t), labSlots())
+		if !errors.Is(err, httpwire.ErrBodyLimit) {
+			t.Fatalf("err=%v want ErrBodyLimit", err)
+		}
+	})
 }

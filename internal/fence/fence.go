@@ -665,7 +665,7 @@ func newScanner(ctx Ctx, req *httpwire.Request, pol *corepolicy.Policy, idx *sec
 
 func plan(s *scanner, req *httpwire.Request) PlanResult {
 	out := PlanResult{BodyMode: BodyStream, Inject: s.inject, Kinds: s.kinds}
-	if IsOAuthPath(req.Target) || (!req.Chunked && req.ContentLength >= 0 && req.ContentLength <= maxBodyBuf) {
+	if IsOAuthPath(req.Target) || (req.Chunked && hasJSONContentType(req)) || (!req.Chunked && req.ContentLength >= 0 && req.ContentLength <= maxBodyBuf) {
 		out.BodyMode = BodyBuffer
 	}
 	s.noteMethod(req.Method)
