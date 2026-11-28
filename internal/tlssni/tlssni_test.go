@@ -346,4 +346,32 @@ func TestParseServerNameList(t *testing.T) {
 			t.Errorf("%s: got %q, %v; want %q", tc.desc, got, err, tc.want)
 		}
 	}
+	// Trailing bytes after ServerNameList make the extension malformed.
+	trailing := append(sniList(sniEntry{0, "a.example"}), 0x00)
+	if got, err := parseServerName(trailing); err != ErrMalformed {
+		t.Fatalf("trailing byte in server_name: got %q, %v; want ErrMalformed", got, err)
+	}
+	noSNI := captureClientHello(t, &tls.Config{InsecureSkipVerify: true})
+	ext := append([]byte{0x00, 0x00}, binary.BigEndian.AppendUint16(nil, uint16(len(trailing)))...)
+	ext = append(ext, trailing...)
+	if _, _, err := Parse(insertExt(t, noSNI, ext)); err != ErrMalformed {
+		t.Fatalf("ClientHello with trailing server_name bytes: err=%v, want ErrMalformed", err)
+	}
+}
+
+// Cipher suites are two bytes each (RFC 8446 4.1.2). An odd cipher_suites
+// length is malformed.
+func TestOddCipherSuitesLengthMalformed(t *testing.T) {
+	body := make([]byte, 0, 64)
+	body = append(body, 0x03, 0x03)          // legacy_version
+	body = append(body, make([]byte, 32)...) // random
+	body = append(body, 0x00)                // session_id len
+	body = append(body, 0x00, 0x03)          // odd cipher_suites len
+	body = append(body, 0x13, 0x01, 0x00)    // 3 bytes
+	body = append(body, 0x01, 0x00)          // compression_methods
+	hs := append([]byte{0x01, 0x00, 0x00, byte(len(body))}, body...)
+	rec := append([]byte{0x16, 0x03, 0x01, 0x00, byte(len(hs))}, hs...)
+	if _, _, err := Parse(rec); err != ErrMalformed {
+		t.Fatalf("odd cipher_suites length: err=%v, want ErrMalformed", err)
+	}
 }

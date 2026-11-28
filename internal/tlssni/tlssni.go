@@ -141,7 +141,7 @@ func parseClientHello(body []byte) (Hello, int, error) {
 	}
 	csLen := int(binary.BigEndian.Uint16(body[off : off+2]))
 	off += 2
-	if csLen == 0 || off+csLen > len(body) {
+	if csLen == 0 || csLen%2 != 0 || off+csLen > len(body) {
 		return Hello{}, 0, ErrMalformed
 	}
 	off += csLen
@@ -214,7 +214,7 @@ func parseServerName(data []byte) (string, error) {
 	listLen := int(binary.BigEndian.Uint16(data[0:2]))
 	off := 2
 	end := off + listLen
-	if end > len(data) {
+	if end != len(data) {
 		return "", ErrMalformed
 	}
 	var seen [256]bool
