@@ -202,6 +202,8 @@ func FuzzMatchSameAsEachRun(f *testing.F) {
 	f.Add("a.k.i.a.q.7.q.7.q.7.q.7.q.7.q.7.q.7.q.7.evil.example")
 	f.Add("x-ak.ia.q7.q7.q7.q7.q7.q7.q7.q7.evil")
 	f.Add("pf._0.12.34.56.78.9a.bc.de.f_.CL.AU.DE._O.AT.evil.example")
+	f.Add(strings.Repeat("\u023a", 32) + "-g.hp_" + strings.Repeat("A", 36) + "." + strings.Repeat("\u212a", 16) + ".example.com")
+	f.Add("\u017fk-ant-api03-" + strings.Repeat("a", 95) + ".example.com")
 	f.Fuzz(func(t *testing.T, name string) {
 		if len(name) > 300 {
 			return

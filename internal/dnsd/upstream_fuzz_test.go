@@ -127,6 +127,13 @@ func FuzzUpstreamReply(f *testing.F) {
 			}
 		}
 
+		// sameQuestion: QTYPE and QCLASS must match verbatim, never case-folded.
+		if sameQuestion(req, reply) {
+			if qe, ok := questionEnd(req); !ok || qe < 16 || !bytes.Equal(req[qe-4:qe], reply[qe-4:qe]) {
+				t.Fatalf("sameQuestion matched with differing QTYPE/QCLASS: req=%x reply=%x", req, reply)
+			}
+		}
+
 		// stripOPT: the cache form of the message.
 		bare, bareOK := stripOPT(reply)
 		if !bytes.Equal(reply, orig) {
@@ -138,6 +145,9 @@ func FuzzUpstreamReply(f *testing.F) {
 			}
 			if binary.BigEndian.Uint16(bare[10:]) != binary.BigEndian.Uint16(reply[10:])-1 {
 				t.Fatal("stripOPT: ARCOUNT is not one less")
+			}
+			if j, ok := skipName(reply, len(bare)); ok && j+5 <= len(reply) && reply[j+4] != 0 {
+				t.Fatalf("stripOPT stripped an OPT carrying extended RCODE %d", reply[j+4])
 			}
 		}
 		if bareOK {
