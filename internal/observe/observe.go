@@ -532,11 +532,18 @@ func (o *Observer) withStateLock(fn func() error) error {
 	if err := os.MkdirAll(filepath.Dir(o.StatePath), 0755); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(o.StatePath+".lock", os.O_CREATE|os.O_RDWR, 0640)
+	lockPath := o.StatePath + ".lock"
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0640)
 	if err != nil {
+		if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENXIO) {
+			return fmt.Errorf("observe: state lock %s: %w", lockPath, err)
+		}
 		return fn()
 	}
 	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return fmt.Errorf("observe: state lock %s is not a regular file", lockPath)
+	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
 		return fn()
 	}
@@ -575,20 +582,22 @@ func (o *Observer) save(st *State) error {
 		_ = f.Close()
 		return err
 	}
-	if err := f.Close(); err != nil {
-		return err
-	}
 	// The state names each client and what it queried: 0640 for any umask,
 	// and the group of the file that it replaces. Thus pf observe once from
 	// a root shell keeps the group pf-fortress, and the daemon (pf-observe)
-	// can still read it.
-	if err := os.Chmod(tmp, 0640); err != nil {
+	// can still read it. Apply chmod and chown to the open descriptor before
+	// close so a swap of the temp path cannot redirect them.
+	if err := f.Chmod(0640); err != nil {
+		_ = f.Close()
 		return err
 	}
-	if st, err := os.Stat(o.StatePath); err == nil {
+	if st, err := os.Lstat(o.StatePath); err == nil && st.Mode().IsRegular() {
 		if sys, ok := st.Sys().(*syscall.Stat_t); ok && sys.Gid != uint32(os.Getegid()) {
-			_ = os.Chown(tmp, -1, int(sys.Gid))
+			_ = f.Chown(-1, int(sys.Gid))
 		}
+	}
+	if err := f.Close(); err != nil {
+		return err
 	}
 	if err := os.Rename(tmp, o.StatePath); err != nil {
 		return err
@@ -599,7 +608,7 @@ func (o *Observer) save(st *State) error {
 	// -- most usefully, a pf observe reset. The daemon must notice it, and
 	// must not overwrite it from the ledger that it cached before the
 	// operator asked for a clean slate.
-	if fi, err := os.Stat(o.StatePath); err == nil {
+	if fi, err := os.Lstat(o.StatePath); err == nil {
 		o.savedID = idOf(fi)
 	}
 	return nil
