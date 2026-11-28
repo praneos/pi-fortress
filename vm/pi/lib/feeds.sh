@@ -36,24 +36,49 @@ feeds_uplink() {
     END { print best }'
 }
 
-# feeds_resolvers prints the nameservers of FEEDS_RESOLV (default
-# /etc/resolv.conf) that are not loopback, on one line. The unit denies
-# the private ranges. A box whose resolver is the router of the uplink
-# (from DHCP) needs that one address open, or no name of a feed
-# resolves. Loopback is open in the unit already. Only a plain IPv4 or
-# IPv6 address counts: a zone (fe80::1%eth0) or other text does not.
+# feeds_resolvers [WAN_IF] prints the nameservers of FEEDS_RESOLV (default
+# /etc/resolv.conf) that are not loopback, unspecified, IPv4-mapped IPv6,
+# or a local gateway or non-WAN interface address of this host, on one
+# line. The unit denies the private ranges. A box whose resolver is the
+# router of the uplink (from DHCP) needs that one address open, or no name
+# of a feed resolves. Loopback is open in the unit already. Only a plain
+# IPv4 or IPv6 address counts: a zone (fe80::1%eth0) or other text does
+# not.
 feeds_resolvers() {
-  local f="${FEEDS_RESOLV:-/etc/resolv.conf}" kw="" addr="" out=()
+  local f="${FEEDS_RESOLV:-/etc/resolv.conf}" wan="${1:-}" kw="" addr="" lower="" a="" out=()
+  local -a skip=()
   [[ -r "${f}" ]] || return 0
+  [[ -z "${PI_IP:-}" ]] || skip+=("${PI_IP,,}")
+  [[ -z "${HOUSE_IP:-}" ]] || skip+=("${HOUSE_IP,,}")
+  if [[ -n "${SEG_IP[*]+x}" ]]; then
+    for a in "${SEG_IP[@]}"; do
+      [[ -z "${a}" ]] || skip+=("${a,,}")
+    done
+  fi
+  if command -v ip >/dev/null 2>&1; then
+    while read -r a; do
+      [[ -z "${a}" ]] || skip+=("${a,,}")
+    done < <(ip -o addr show 2>/dev/null | awk -v wan="${wan}" '
+      $2 != wan && ($3 == "inet" || $3 == "inet6") {
+        sub(/\/.*/, "", $4)
+        print $4
+      }')
+  fi
   # The || keeps a last line that has no newline.
   while read -r kw addr _ || [[ -n "${kw}" ]]; do
     [[ "${kw}" == nameserver ]] || continue
+    lower="${addr,,}"
     if [[ "${addr}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
-      [[ "${addr}" != 127.* ]] || continue
+      [[ "${addr}" != 127.* && "${addr}" != 0.* ]] || continue
     elif [[ "${addr}" =~ ^[0-9A-Fa-f:]{2,39}$ && "${addr}" == *:* ]]; then
-      [[ "${addr}" != ::1 ]] || continue
+      [[ "${lower}" != ::1 && "${lower}" != :: && "${lower}" != ::ffff:* ]] || continue
     else
       continue
+    fi
+    if ((${#skip[@]})); then
+      for a in "${skip[@]}"; do
+        [[ "${lower}" != "${a}" ]] || continue 2
+      done
     fi
     out+=("${addr}")
   done <"${f}"
@@ -97,7 +122,7 @@ feeds_prepare() {
     changed=1
   fi
   want="$(printf '[Service]\nRestrictNetworkInterfaces=lo %s' "${wan}")"
-  dns="$(feeds_resolvers)"
+  dns="$(feeds_resolvers "${wan}")"
   [[ -z "${dns}" ]] || want+=$'\n'"IPAddressAllow=${dns}"
   if [[ "$(cat "${drop}" 2>/dev/null || true)" != "${want}" ]]; then
     install -d -m 0755 "${drop%/*}"

@@ -4128,7 +4128,7 @@ for _l in Type=oneshot User=pf-feeds Group=pf-feeds CapabilityBoundingSet= NoNew
   ProtectHome=yes PrivateTmp=yes PrivateDevices=yes RestrictSUIDSGID=yes ProtectKernelTunables=yes \
   StateDirectory=pi-fortress-feeds StateDirectoryMode=0700 UMask=0077 \
   TemporaryFileSystem=/var/lib/pi-fortress:ro BindReadOnlyPaths=/var/lib/pi-fortress/feeds-in \
-  'IPAddressDeny=link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7' \
+  'IPAddressDeny=link-local multicast 0.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7 ::ffff:0:0/96' \
   'InaccessiblePaths=-/etc/pi-fortress -/var/log/pi-fortress -/opt/pi-fortress -/vagrant -/etc/nftables.conf -/usr/local/lib/pi-fortress'; do
   grep -qxF "${_l}" "${_fu}" || fail "feeds.service has no '${_l}'"
 done
@@ -4155,7 +4155,7 @@ mkdir -p "${_fr}/units" "${_fr}/bin"
 for _c in getent id; do
   printf '#!/bin/sh\necho "%s $*" >>"%s/calls"\nexit 2\n' "${_c}" "${_fr}" >"${_fr}/bin/${_c}"
 done
-for _c in groupadd useradd systemctl; do
+for _c in groupadd useradd systemctl ip; do
   printf '#!/bin/sh\necho "%s $*" >>"%s/calls"\nexit 0\n' "${_c}" "${_fr}" >"${_fr}/bin/${_c}"
 done
 chmod 0755 "${_fr}"/bin/*
@@ -4198,6 +4198,18 @@ _fp eth1 >/dev/null 2>&1 || fail "feeds_prepare with a LAN resolver failed"
 printf 'nameserver 127.0.0.1\n' >"${_fr}/resolv.conf"
 _fp eth1 >/dev/null 2>&1 || fail "feeds_prepare back to loopback failed"
 [[ "$(cat "${_drop}")" == $'[Service]\nRestrictNetworkInterfaces=lo eth1' ]] || fail "feeds_prepare kept a resolver that is gone"
+# Local gateway and segment addresses (PI_IP, HOUSE_IP, SEG_IP, and non-WAN
+# local interface addresses) are excluded from IPAddressAllow.
+printf 'nameserver 10.77.0.1\nnameserver 10.78.0.1\nnameserver 10.79.0.1\nnameserver 10.80.0.1\nnameserver 10.99.0.1\nnameserver fd00::1\nnameserver 0.0.0.0\nnameserver ::ffff:7f00:1\nnameserver 192.168.124.1\n' >"${_fr}/resolv.conf"
+printf '#!/bin/sh\nprintf "%%s\\n" "2: eth1    inet 192.168.124.50/24 scope global eth1" "3: eth2    inet 10.99.0.1/24 scope global eth2" "3: eth2    inet6 fd00::1/64 scope global eth2"\n' >"${_fr}/bin/ip"
+chmod 0755 "${_fr}/bin/ip"
+_got="$(PATH="${_fr}/bin:${PATH}" FEEDS_RESOLV="${_fr}/resolv.conf" \
+  bash -c 'set -euo pipefail; PI_IP=10.77.0.1; HOUSE_IP=10.78.0.1; SEG_IP=(10.79.0.1 10.80.0.1); source "$1"; feeds_resolvers eth1' _ "${here}/lib/feeds.sh")"
+[[ "${_got}" == "192.168.124.1" ]] || fail "feeds_resolvers kept local gateway or segment address: '${_got}'"
+_got="$(PATH="${_fr}/bin:${PATH}" FEEDS_RESOLV="${_fr}/resolv.conf" \
+  bash -c 'set -euo pipefail; source "$1"; feeds_resolvers eth1' _ "${here}/lib/feeds.sh")"
+[[ "${_got}" == "10.77.0.1 10.78.0.1 10.79.0.1 10.80.0.1 192.168.124.1" ]] ||
+  fail "feeds_resolvers with unset gateway vars gave '${_got}'"
 # feeds_uplink takes the IPv4 default route with the lowest metric, as
 # pf render does for an empty WAN_IF. No default route gives nothing.
 printf '#!/bin/sh\nprintf "%%s\\n" "default via 10.0.0.1 dev wlan0 proto dhcp metric 600" "default via 192.168.1.1 dev eth0 proto dhcp src 192.168.1.5 metric 100" "default dev wg0 scope link metric 900"\n' >"${_fr}/bin/ip"

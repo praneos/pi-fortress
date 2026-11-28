@@ -219,10 +219,15 @@ func WriteReport(outDir string, report []string) error {
 	return Commit(outDir, []File{{ReportFile, lines(FilterReport(b.Bytes()))}})
 }
 
+// afterStageLstat runs between the Lstat and the OpenRoot of openStage. A
+// test changes the stage directory there.
+var afterStageLstat = func() {}
+
 // openStage opens the stage directory in stateDir. stateDir itself is the
 // state directory of the unit, in /var/lib, which pf-feeds cannot replace.
-// The stage directory in it must be a real directory, not a link. The
-// result is an os.Root, so no later name can leave the stage.
+// The stage directory in it must be a real directory, not a link, and the
+// opened root must be the same directory that Lstat checked. The result is
+// an os.Root, so no later name can leave the stage.
 func openStage(stateDir string) (*os.Root, error) {
 	r, err := os.OpenRoot(stateDir)
 	if err != nil {
@@ -239,7 +244,21 @@ func openStage(stateDir string) (*os.Root, error) {
 	if !fi.IsDir() {
 		return nil, fmt.Errorf("%s/%s is not a directory", stateDir, StageName)
 	}
-	return r.OpenRoot(StageName)
+	afterStageLstat()
+	st, err := r.OpenRoot(StageName)
+	if err != nil {
+		return nil, err
+	}
+	got, err := st.Stat(".")
+	if err != nil {
+		_ = st.Close()
+		return nil, err
+	}
+	if !got.IsDir() || !os.SameFile(fi, got) {
+		_ = st.Close()
+		return nil, fmt.Errorf("%s/%s changed while it was opened", stateDir, StageName)
+	}
+	return st, nil
 }
 
 // afterLstat runs between the Lstat and the open of readStaged. A test

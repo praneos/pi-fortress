@@ -327,6 +327,47 @@ func TestImportRefusesALinkThatComesAfterTheLstat(t *testing.T) {
 	s.unchanged(prev)
 }
 
+// pf-feeds replaces the stage directory with a symlink to another directory
+// inside stateDir, or with a different directory, between Lstat and OpenRoot.
+// openStage compares the opened root with the Lstat result and refuses it.
+func TestImportRefusesStageReplacedAfterLstat(t *testing.T) {
+	for name, swap := range map[string]func(t *testing.T, s *stage){
+		"symlink inside stateDir": func(t *testing.T, s *stage) {
+			alt := filepath.Join(s.state, "alt")
+			if err := os.Mkdir(alt, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(s.dir, filepath.Join(s.state, "old")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("alt", s.dir); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"replaced directory": func(t *testing.T, s *stage) {
+			if err := os.Rename(s.dir, filepath.Join(s.state, "old")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(s.dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStage(t)
+			prev := s.old()
+			s.good()
+			t.Cleanup(func() { afterStageLstat = func() {} })
+			afterStageLstat = func() { swap(t, s) }
+			res, err := Import(s.cfg())
+			if res.Imported || err == nil || !strings.Contains(err.Error(), "changed while it was opened") {
+				t.Fatalf("Import: %+v %v", res, err)
+			}
+			s.unchanged(prev)
+		})
+	}
+}
+
 // A table whose built line does not parse is refused with its line number
 // only: the text of the line is not in the reason or the report.
 func TestImportRefusesABadEyeballTableWithoutItsText(t *testing.T) {
