@@ -260,6 +260,6 @@ func showDests(w io.Writer, st *State) {
 		rows = rows[len(rows)-40:]
 	}
 	for _, r := range rows {
-		fmt.Fprintf(w, "  %s\n", r.Line())
+		fmt.Fprintf(w, "  %s\n", printable(r.Line()))
 	}
 }
