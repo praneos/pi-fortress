@@ -273,3 +273,32 @@ func TestGzipRequestHeaderFieldsScanned(t *testing.T) {
 		}
 	})
 }
+
+// Trailing bytes after a zlib stream stay unread by compress/zlib, while the
+// fence forwards the raw body unchanged. inflate must refuse any such tail.
+func TestDeflateTrailingBytesRefused(t *testing.T) {
+	plain := []byte(`{"note":"clean"}`)
+	clean := zlibBytes(t, plain)
+	t.Run("clean deflate forwards unchanged", func(t *testing.T) {
+		raw := encodedPost("example.com", "deflate", clean)
+		req := parseReq(t, raw)
+		if _, err := Decide(Ctx{SNI: "example.com", TokenRE: mustRE(t)}, req, loadPol(t), labSlots()); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for name, tail := range map[string]string{
+		"one byte":   "x",
+		"live token": "ghp_" + strings.Repeat("A", 36),
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := append(bytes.Clone(clean), tail...)
+			raw := encodedPost("example.com", "deflate", body)
+			req := parseReq(t, raw)
+			_, err := Decide(Ctx{SNI: "example.com", TokenRE: mustRE(t)}, req, loadPol(t), labSlots())
+			rs := refusalsOf(t, err)
+			if len(rs) != 1 || rs[0].Cause != CauseEncodedBody || rs[0].Where != "body" {
+				t.Fatalf("%+v", rs)
+			}
+		})
+	}
+}

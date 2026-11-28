@@ -853,15 +853,18 @@ func decodeLayer(coding string, b []byte, bud *scanBudget) (decoded []byte, fiel
 	return nil, nil, false
 }
 
-// inflate undoes the deflate coding: the zlib-wrapped form.
+// inflate undoes the deflate coding: the zlib-wrapped form. Trailing bytes
+// after the zlib trailer fail the decode, because the fence forwards the
+// raw body and does not scan bytes that the decoder did not read.
 func inflate(b []byte, bud *scanBudget) (decoded []byte, fields [][]byte, ok bool) {
-	r, err := zlib.NewReader(bytes.NewReader(b))
+	br := bytes.NewReader(b)
+	r, err := zlib.NewReader(br)
 	if err != nil {
 		return nil, nil, false
 	}
 	defer r.Close()
 	out, err := readBody(budgetReader{r, bud}, maxDecodedBody+1, -1, true)
-	if err != nil || int64(len(out)) > maxDecodedBody {
+	if err != nil || int64(len(out)) > maxDecodedBody || br.Len() != 0 {
 		return nil, nil, false
 	}
 	return out, nil, true
