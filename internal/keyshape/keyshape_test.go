@@ -231,3 +231,21 @@ func TestFormsOfShippedRules(t *testing.T) {
 		t.Fatal("anch is not anchored at the start")
 	}
 }
+
+// Unicode runes whose lowercase forms expand (U+023A) and contract (U+212A)
+// must not shift the prefilter offset of Match when their byte deltas cancel.
+func TestMatchUTF8CaseFoldLengthCancel(t *testing.T) {
+	all, heads := shippedRules(t)
+	padBefore := strings.Repeat("\u023a", 32)
+	padAfter := strings.Repeat("\u212a", 16)
+	for name, qname := range map[string]string{
+		"github":      padBefore + "-g.hp_" + strings.Repeat("A", 36) + "." + padAfter + ".example.com",
+		"placeholder": padBefore + "-p.f_a1b2c3d4e5f67890_GITHUB_TOKEN." + padAfter + ".example.com",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := Match(all, heads, qname); got == "" {
+				t.Fatalf("Match(%q) missed split token", qname)
+			}
+		})
+	}
+}
