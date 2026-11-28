@@ -295,3 +295,81 @@ func TestClaimHasNoSegmentCap(t *testing.T) {
 		t.Fatalf("try past the limit of one source got %d, want 429", got)
 	}
 }
+
+func TestClaimScriptCredentialModes(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh")
+	}
+	setup := "#!/bin/sh\nexit 0\n"
+	c := Claim{
+		Code:        "ABCD1234",
+		Slot:        "a1b2c3d4e5f67890",
+		Kinds:       []string{"CLAUDE_OAT", "CLAUDE_ORT"},
+		SetupSHA256: sum([]byte(setup)),
+		CASHA256:    strings.Repeat("ab", 32),
+	}
+	script := ClaimScript("10.77.0.1", c)
+	if !strings.Contains(script, "umask 077\n") ||
+		!strings.Contains(script, `chmod 600 "$HOME/.claude/.credentials.json"`) ||
+		!strings.Contains(script, `chmod 600 "$HOME/.pi-fortress/env.sh"`) {
+		t.Fatalf("script missing umask 077 or chmod 600:\n%s", script)
+	}
+
+	bin := t.TempDir()
+	fakeBin(t, bin, "curl", "printf '#!/bin/sh\\nexit 0\\n' >\"$4\"; exit 0")
+	fakeBin(t, bin, "sudo", "exit 0")
+
+	run := func(home string) {
+		t.Helper()
+		cmd := exec.Command(sh, "-c", "umask 022\n"+script)
+		cmd.Env = []string{"HOME=" + home, "PATH=" + bin + ":" + os.Getenv("PATH")}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+	}
+
+	// Fresh home under default 022 umask: directories are 0700, files are 0600.
+	fresh := t.TempDir()
+	run(fresh)
+	for _, rel := range []string{".claude", ".pi-fortress"} {
+		fi, err := os.Stat(filepath.Join(fresh, rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm() != 0700 {
+			t.Fatalf("%s mode %o, want 0700", rel, fi.Mode().Perm())
+		}
+	}
+	for _, rel := range []string{".claude/.credentials.json", ".pi-fortress/env.sh"} {
+		fi, err := os.Stat(filepath.Join(fresh, rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm() != 0600 {
+			t.Fatalf("%s mode %o, want 0600", rel, fi.Mode().Perm())
+		}
+	}
+
+	// Existing world-readable files are tightened to 0600 on re-enrolment.
+	existing := t.TempDir()
+	for _, rel := range []string{".claude/.credentials.json", ".pi-fortress/env.sh"} {
+		p := filepath.Join(existing, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("old"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(existing)
+	for _, rel := range []string{".claude/.credentials.json", ".pi-fortress/env.sh"} {
+		fi, err := os.Stat(filepath.Join(existing, rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm() != 0600 {
+			t.Fatalf("existing %s mode %o, want 0600", rel, fi.Mode().Perm())
+		}
+	}
+}
