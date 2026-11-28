@@ -7,8 +7,10 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // --- hand-built wire fixtures, independent of appendAttr/newMsg. Thus the
@@ -170,6 +172,60 @@ func TestParseMessages_NegativeErrno(t *testing.T) {
 	}
 }
 
+func TestParseMessages_MissingPacketHdrIsError(t *testing.T) {
+	body := append(mkNfgenmsg(afInet, 5), mkAttr(attrPayload, []byte{0x45, 0x00})...)
+	msg := mkNlmsg(nfqMsgType(msgPacket), 0, 1, body)
+	if _, err := parseMessages(msg); err == nil || !strings.Contains(err.Error(), "missing NFQA_PACKET_HDR") {
+		t.Fatalf("parseMessages = %v, want missing NFQA_PACKET_HDR error", err)
+	}
+}
+
+func TestWaitConfigAckMatchesSeqAndTimesOut(t *testing.T) {
+	oldWait := configWait
+	configWait = 300 * time.Millisecond
+	t.Cleanup(func() { configWait = oldWait })
+
+	mkAck := func(seq uint32, errno syscall.Errno) []byte {
+		body := make([]byte, 4+16)
+		if errno != 0 {
+			e := int32(errno)
+			binary.NativeEndian.PutUint32(body[0:4], uint32(-e))
+		}
+		return mkNlmsg(syscall.NLMSG_ERROR, 0, seq, body)
+	}
+
+	// Skips unrelated packets and acks for other sequence numbers until the
+	// matching ack arrives.
+	q, peer := pairQueue(t)
+	pktBody := append(mkNfgenmsg(afInet, 7), mkAttr(attrPacketHdr, mkPacketHdr(1, 0x0800, 0))...)
+	pktMsg := mkNlmsg(nfqMsgType(msgPacket), 0, 99, pktBody)
+	if _, err := syscall.Write(peer, append(pktMsg, mkAck(4, syscall.EINVAL)...)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := syscall.Write(peer, mkAck(5, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.waitConfigAck(5, false); err != nil {
+		t.Fatalf("waitConfigAck for matching ack: %v", err)
+	}
+
+	// Returns the wrapped errno for a matching error ack.
+	if _, err := syscall.Write(peer, mkAck(6, syscall.EPERM)); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.waitConfigAck(6, false); !errors.Is(err, syscall.EPERM) {
+		t.Fatalf("waitConfigAck for matching EPERM = %v, want EPERM", err)
+	}
+
+	// Times out when no matching ack arrives.
+	if err := q.waitConfigAck(7, false); err == nil {
+		t.Fatal("waitConfigAck returned nil without an ack")
+	}
+	if err := q.waitConfigAck(8, true); err != nil {
+		t.Fatalf("waitConfigAck(ignoreErr=true) on timeout = %v, want nil", err)
+	}
+}
+
 // FuzzWalkMessages: no recv buffer makes the walk panic. Each message has
 // a 16-byte header, so there are at most len/16 packets. A payload is a
 // copy: the next read reuses the buffer. parseMessages stops at the first
@@ -181,7 +237,9 @@ func FuzzWalkMessages(f *testing.F) {
 	body = append(body, mkAttr(attrPayload, []byte{1, 2, 3, 4, 5})...)
 	pkt := mkNlmsg(nfqMsgType(msgPacket), 0, 1, body)
 	errMsg := mkNlmsg(syscall.NLMSG_ERROR, 0, 2, mkU32BE(0xffffffea))
+	noHdr := mkNlmsg(nfqMsgType(msgPacket), 0, 3, append(mkNfgenmsg(afInet, 5), mkAttr(attrPayload, []byte{1, 2})...))
 	f.Add(pkt)
+	f.Add(noHdr)
 	f.Add(append(append(append([]byte(nil), pkt...), errMsg...), pkt...))
 	f.Add(pkt[:len(pkt)-3])
 	f.Add([]byte{})
