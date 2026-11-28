@@ -1089,13 +1089,8 @@ func gzipBytes(b []byte) []byte {
 // The fence uses HTTP/1.1 only. A refusal at the start is better than a
 // 101 followed by a dead socket.
 func isUpgrade(req *httpwire.Request) bool {
-	if req.Get("Upgrade") != "" {
+	if len(req.Values("Upgrade")) > 0 {
 		return true
 	}
-	for tok := range strings.SplitSeq(strings.ToLower(req.Get("Connection")), ",") {
-		if strings.TrimSpace(tok) == "upgrade" {
-			return true
-		}
-	}
-	return false
+	return hasHeaderToken(req.Values("Connection"), "upgrade")
 }

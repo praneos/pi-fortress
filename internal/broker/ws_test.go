@@ -496,3 +496,126 @@ func TestWebSocketTokenInControlFrameStripped(t *testing.T) {
 		t.Fatalf("want three ws strip events: %s", log)
 	}
 }
+
+// Repeated WebSocket or Connection fields must not bypass upgrade detection
+// or handshake validation.
+func TestRepeatedUpgradeAndWebSocketHeaders(t *testing.T) {
+	t.Run("non-ws upgrade hidden in repeated headers refused", func(t *testing.T) {
+		for _, extra := range []string{
+			"Connection: keep-alive\r\nConnection: Upgrade\r\n",
+			"Upgrade: \r\nUpgrade: h2c\r\nConnection: Upgrade\r\n",
+			"Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: k1\r\nSec-WebSocket-Key: k2\r\nSec-WebSocket-Version: 13\r\n",
+			"Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: k\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Version: 8\r\n",
+		} {
+			b, _ := testBroker(t)
+			dialed := false
+			wsUpstream(t, b, func(req *httpwire.Request, conn net.Conn, br *bufio.Reader) { dialed = true })
+			s := open(t, b, anthropic)
+			s.send("GET /socket HTTP/1.1\r\nHost: api.anthropic.com\r\n" + extra + "\r\n")
+			if resp := s.read(); resp.Code != 501 || !strings.Contains(string(resp.Body), "upgrade") {
+				t.Fatalf("%q: code %d body %q", extra, resp.Code, resp.Body)
+			}
+			_ = s.close()
+			time.Sleep(20 * time.Millisecond)
+			if dialed {
+				t.Fatalf("%q: origin saw a refused upgrade", extra)
+			}
+		}
+	})
+
+	t.Run("second Sec-WebSocket-Extensions on 101 aborted", func(t *testing.T) {
+		b, _ := testBroker(t)
+		dir := stripLog(t, b)
+		wsUpstream(t, b, func(req *httpwire.Request, conn net.Conn, br *bufio.Reader) {
+			head := strings.TrimSuffix(ws101, "\r\n") +
+				"Sec-WebSocket-Extensions: \r\nSec-WebSocket-Extensions: permessage-deflate\r\n\r\n"
+			_, _ = io.WriteString(conn, head)
+			_, _ = io.Copy(io.Discard, br)
+		})
+		s := open(t, b, anthropic)
+		s.send(wsHandshake + "\r\n")
+		rest, _ := io.ReadAll(s.br)
+		if len(rest) != 0 {
+			t.Fatalf("bytes reached client after refused extension: %q", rest)
+		}
+		if err := waitErr(s); !errors.Is(err, ErrWSExtension) {
+			t.Fatalf("err=%v want ErrWSExtension", err)
+		}
+		raw, _ := os.ReadFile(filepath.Join(dir, "strip.jsonl"))
+		if !strings.Contains(string(raw), `"rule":"extension"`) {
+			t.Fatalf("no extension log: %s", raw)
+		}
+	})
+
+	t.Run("multiple Sec-WebSocket-Extensions offers all stripped", func(t *testing.T) {
+		b, _ := testBroker(t)
+		got := make(chan []string, 1)
+		wsUpstream(t, b, func(req *httpwire.Request, conn net.Conn, br *bufio.Reader) {
+			got <- req.Values("Sec-WebSocket-Extensions")
+			_, _ = io.WriteString(conn, ws101)
+			_, _ = conn.Write(plainFrame(true, opClose, nil))
+			_, _, _ = nextFrame(br)
+		})
+		s, resp := openWS(t, b, wsHandshake+
+			"Sec-WebSocket-Extensions: \r\nSec-WebSocket-Extensions: permessage-deflate\r\n\r\n")
+		if resp.Code != 101 {
+			t.Fatalf("code %d", resp.Code)
+		}
+		s.send(string(maskedFrame(true, opClose, nil)))
+		_ = waitErr(s)
+		if vals := <-got; len(vals) != 0 {
+			t.Fatalf("extension offers reached origin: %q", vals)
+		}
+	})
+
+	t.Run("Sec-WebSocket-Protocol validated across all headers", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			reqExtra  string
+			respExtra string
+			wantErr   error
+		}{
+			{"unoffered protocol", "", "Sec-WebSocket-Protocol: chat\r\n", ErrWSProtocol},
+			{"wrong protocol", "Sec-WebSocket-Protocol: a\r\n", "Sec-WebSocket-Protocol: b\r\n", ErrWSProtocol},
+			{"repeated resp protocol", "Sec-WebSocket-Protocol: a, b\r\n", "Sec-WebSocket-Protocol: a\r\nSec-WebSocket-Protocol: b\r\n", ErrWSProtocol},
+			{"repeated resp Upgrade", "", "Upgrade: h2c\r\n", ErrWSProtocol},
+			{"offered in second req header", "Sec-WebSocket-Protocol: a\r\nSec-WebSocket-Protocol: b, chat\r\n", "Sec-WebSocket-Protocol: chat\r\n", nil},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				b, _ := testBroker(t)
+				wsUpstream(t, b, func(req *httpwire.Request, conn net.Conn, br *bufio.Reader) {
+					_, _ = io.WriteString(conn, strings.TrimSuffix(ws101, "\r\n")+tc.respExtra+"\r\n")
+					if tc.wantErr == nil {
+						_, _ = conn.Write(plainFrame(true, opClose, nil))
+						_, _, _ = nextFrame(br)
+					} else {
+						_, _ = io.Copy(io.Discard, br)
+					}
+				})
+				if tc.wantErr != nil {
+					s := open(t, b, anthropic)
+					s.send(wsHandshake + tc.reqExtra + "\r\n")
+					rest, _ := io.ReadAll(s.br)
+					if len(rest) != 0 {
+						t.Fatalf("bytes reached client: %q", rest)
+					}
+					if err := waitErr(s); !errors.Is(err, tc.wantErr) {
+						t.Fatalf("err=%v want %v", err, tc.wantErr)
+					}
+					return
+				}
+				s, resp := openWS(t, b, wsHandshake+tc.reqExtra+"\r\n")
+				if resp.Code != 101 {
+					t.Fatalf("code %d", resp.Code)
+				}
+				if h, _, err := nextFrame(s.br); err != nil || h.opcode != opClose {
+					t.Fatalf("close: %v %+v", err, h)
+				}
+				s.send(string(maskedFrame(true, opClose, nil)))
+				if err := waitErr(s); err != nil {
+					t.Fatalf("handle err=%v", err)
+				}
+			})
+		}
+	})
+}

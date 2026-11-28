@@ -128,6 +128,17 @@ func headerToken(v, tok string) bool {
 	return false
 }
 
+// hasHeaderToken reports whether any header value in vals carries tok as a
+// comma-separated token.
+func hasHeaderToken(vals []string, tok string) bool {
+	for _, v := range vals {
+		if headerToken(v, tok) {
+			return true
+		}
+	}
+	return false
+}
+
 // isWebSocketUpgrade reports a complete RFC 6455 handshake. A request that
 // is less than that stays a 501. The fence forwards a protocol switch only
 // when it can parse the data after the switch. A handshake that carries a
@@ -136,16 +147,19 @@ func isWebSocketUpgrade(req *httpwire.Request) bool {
 	if req.Method != "GET" || req.Chunked || req.ContentLength > 0 {
 		return false
 	}
-	if len(req.Values("Upgrade")) != 1 || !strings.EqualFold(strings.TrimSpace(req.Get("Upgrade")), "websocket") {
+	upgrades := req.Values("Upgrade")
+	if len(upgrades) != 1 || !strings.EqualFold(strings.TrimSpace(upgrades[0]), "websocket") {
 		return false
 	}
-	if !headerToken(req.Get("Connection"), "upgrade") {
+	if !hasHeaderToken(req.Values("Connection"), "upgrade") {
 		return false
 	}
-	if strings.TrimSpace(req.Get("Sec-WebSocket-Key")) == "" {
+	keys := req.Values("Sec-WebSocket-Key")
+	if len(keys) != 1 || strings.TrimSpace(keys[0]) == "" {
 		return false
 	}
-	return strings.TrimSpace(req.Get("Sec-WebSocket-Version")) == "13"
+	vers := req.Values("Sec-WebSocket-Version")
+	return len(vers) == 1 && strings.TrimSpace(vers[0]) == "13"
 }
 
 type wsHeader struct {
@@ -268,14 +282,20 @@ func wsMask(p []byte, key [4]byte) {
 // byte.
 func (b *Broker) serveWS(client net.Conn, cbr *bufio.Reader, up *upstream, ubr *bufio.Reader, p *preamble.Preamble, req *httpwire.Request, resp *httpwire.Response, slots map[string]secrets.Slot, host string, cp *stripCap, substituted bool) error {
 	defer up.discard()
-	if resp.Get("Sec-WebSocket-Extensions") != "" {
-		// The broker removed the offer from the request, so an accept answers an
-		// extension that nobody offered. The scan cannot see into
-		// permessage-deflate frames. Nothing of this goes to the client.
-		_ = b.logStrip(cp, clientIP(p), host, "ws", "extension")
-		return ErrWSExtension
+	for _, v := range resp.Values("Sec-WebSocket-Extensions") {
+		if strings.TrimSpace(v) != "" {
+			// The broker removed the offer from the request, so an accept answers an
+			// extension that nobody offered. The scan cannot see into
+			// permessage-deflate frames. Nothing of this goes to the client.
+			_ = b.logStrip(cp, clientIP(p), host, "ws", "extension")
+			return ErrWSExtension
+		}
 	}
-	if !headerToken(resp.Get("Upgrade"), "websocket") {
+	upgrades := resp.Values("Upgrade")
+	if len(upgrades) != 1 || !strings.EqualFold(strings.TrimSpace(upgrades[0]), "websocket") {
+		return ErrWSProtocol
+	}
+	if !wsProtocolOK(req, resp) {
 		return ErrWSProtocol
 	}
 	// Send the 101 verbatim, minus a live credential that the origin reflected
@@ -306,6 +326,37 @@ func (b *Broker) serveWS(client net.Conn, cbr *bufio.Reader, up *upstream, ubr *
 		return err
 	}
 	return errWSDone
+}
+
+// wsProtocolOK reports whether the 101 response selects at most one
+// Sec-WebSocket-Protocol token, and only one offered by the request across
+// all Sec-WebSocket-Protocol fields (RFC 6455 4.2.2).
+func wsProtocolOK(req *httpwire.Request, resp *httpwire.Response) bool {
+	rvals := resp.Values("Sec-WebSocket-Protocol")
+	if len(rvals) == 0 {
+		return true
+	}
+	if len(rvals) != 1 {
+		return false
+	}
+	var got []string
+	for part := range strings.SplitSeq(rvals[0], ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			got = append(got, p)
+		}
+	}
+	if len(got) != 1 {
+		return false
+	}
+	want := got[0]
+	for _, v := range req.Values("Sec-WebSocket-Protocol") {
+		for part := range strings.SplitSeq(v, ",") {
+			if strings.TrimSpace(part) == want {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // relayWS runs both directions until one of them ends. Then it closes both
