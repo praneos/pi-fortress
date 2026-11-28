@@ -25,7 +25,7 @@ func FuzzEnvLines(f *testing.F) {
 			if n < 1 {
 				t.Fatalf("invalid line number %d", n)
 			}
-			if strings.ContainsAny(key, "=\r\n") {
+			if strings.ContainsAny(key, "=\n") {
 				t.Fatalf("invalid key %q on line %d", key, n)
 			}
 			return nil

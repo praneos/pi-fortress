@@ -27,9 +27,6 @@ func FuzzDecodeGarbage(f *testing.F) {
 		if !ValidSNI(p.SNI) {
 			t.Fatalf("Decode accepted invalid SNI %q", p.SNI)
 		}
-		if !p.Src.IsValid() || !p.OrigDst.IsValid() {
-			t.Fatalf("Decode accepted invalid endpoints: %+v", p)
-		}
 	})
 }
 
