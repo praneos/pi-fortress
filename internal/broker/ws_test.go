@@ -619,3 +619,41 @@ func TestRepeatedUpgradeAndWebSocketHeaders(t *testing.T) {
 		}
 	})
 }
+
+// Origin frames must follow RFC 6455 fragmentation rules. An orphan
+// continuation or a new data frame started before a fragmented message ends
+// aborts the session with ErrWSFragment.
+func TestWebSocketBadOriginFragmentationRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		frames []byte
+	}{
+		{"orphan continuation fin", plainFrame(true, opContinuation, []byte("stray"))},
+		{"orphan continuation non-fin", plainFrame(false, opContinuation, []byte("stray"))},
+		{"interleaved text frame", append(
+			plainFrame(false, opText, []byte("part1")),
+			plainFrame(true, opText, []byte("part2"))...,
+		)},
+		{"interleaved binary frame after ping", append(
+			append(plainFrame(false, opText, []byte("part1")), plainFrame(true, opPing, []byte("p"))...),
+			plainFrame(true, opBinary, []byte("bad"))...,
+		)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, _ := testBroker(t)
+			wsUpstream(t, b, func(req *httpwire.Request, conn net.Conn, br *bufio.Reader) {
+				_, _ = io.WriteString(conn, ws101)
+				_, _ = conn.Write(tc.frames)
+				_, _ = io.Copy(io.Discard, br)
+			})
+			s, resp := openWS(t, b, wsHandshake+"\r\n")
+			if resp.Code != 101 {
+				t.Fatalf("code %d", resp.Code)
+			}
+			_, _ = io.Copy(io.Discard, s.br)
+			if err := waitErr(s); !errors.Is(err, ErrWSFragment) {
+				t.Fatalf("err=%v want ErrWSFragment", err)
+			}
+		})
+	}
+}

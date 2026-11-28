@@ -788,9 +788,11 @@ type originScrub struct {
 	buf   []byte
 	out   []byte
 	// opSent is true after the first frame of the current message has gone
-	// out. That frame carries the opcode.
+	// out. That frame carries the opcode. inMsg tracks RFC 6455 fragmentation
+	// state across frames of one data message.
 	msgOp  byte
 	opSent bool
+	inMsg  bool
 }
 
 func newOriginScrub(slots map[string]secrets.Slot) *originScrub {
@@ -840,6 +842,7 @@ func (o *originScrub) control(opcode byte, payload []byte) (out []byte, hit []st
 func (b *Broker) wsToClient(src *bufio.Reader, dst io.Writer, osc *originScrub, host, ip string, cp *stripCap, touch func(), torn *bool) (int64, error) {
 	const limit = maxOriginMessage
 	var msg, total int64
+	inMsg := false
 	tooBig := func(size int64) (int64, error) {
 		// At a frame boundary on the client leg: the broker read the header of this
 		// frame, but did not write it. This pump is the only writer to the client.
@@ -861,12 +864,24 @@ func (b *Broker) wsToClient(src *bufio.Reader, dst io.Writer, osc *originScrub, 
 			return total, ErrWSMask
 		}
 		if !h.control() {
+			if h.opcode == opContinuation {
+				if !inMsg {
+					return total, ErrWSFragment
+				}
+			} else {
+				if inMsg {
+					return total, ErrWSFragment
+				}
+			}
 			if msg+h.length > limit {
 				return tooBig(msg + h.length)
 			}
 			msg += h.length
 			if h.fin {
 				msg = 0
+				inMsg = false
+			} else {
+				inMsg = true
 			}
 		}
 		if osc != nil {
@@ -920,8 +935,15 @@ func (b *Broker) scrubToClient(src *bufio.Reader, dst io.Writer, osc *originScru
 		}
 		return emit(true, h.opcode, out)
 	}
-	if h.opcode != opContinuation {
-		osc.msgOp, osc.opSent = h.opcode, false
+	if h.opcode == opContinuation {
+		if !osc.inMsg {
+			return ErrWSFragment
+		}
+	} else {
+		if osc.inMsg {
+			return ErrWSFragment
+		}
+		osc.msgOp, osc.opSent, osc.inMsg = h.opcode, false, true
 	}
 	if osc.buf == nil {
 		osc.buf = make([]byte, wsReadStep)
@@ -945,6 +967,7 @@ func (b *Broker) scrubToClient(src *bufio.Reader, dst io.Writer, osc *originScru
 			}
 		}
 		if last {
+			osc.inMsg = false
 			for _, key := range osc.hits() {
 				_ = b.logStrip(cp, ip, host, "ws_origin", "secret:"+key)
 			}

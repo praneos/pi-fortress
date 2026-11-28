@@ -3,6 +3,7 @@ package broker
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -119,5 +120,38 @@ func TestWebSocketOriginFramesScrubbedAfterSubstitution(t *testing.T) {
 	}
 	if strings.Contains(string(raw), live) {
 		t.Fatalf("the strip log carries the value: %s", raw)
+	}
+}
+
+// When origin scrubbing is active, malformed fragmentation from the origin
+// must still abort with ErrWSFragment.
+func TestWebSocketOriginScrubBadFragmentationRefused(t *testing.T) {
+	dummy := "pf_b0b1b2b3b4b5b6b7_CLAUDE_OAT"
+	for _, tc := range []struct {
+		name   string
+		frames []byte
+	}{
+		{"orphan continuation", plainFrame(true, opContinuation, []byte("stray"))},
+		{"interleaved data frame", append(
+			plainFrame(false, opText, []byte("first")),
+			plainFrame(true, opText, []byte("second"))...,
+		)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, _ := testBroker(t)
+			wsUpstream(t, b, func(req *httpwire.Request, conn net.Conn, br *bufio.Reader) {
+				_, _ = io.WriteString(conn, ws101)
+				_, _ = conn.Write(tc.frames)
+				_, _ = io.Copy(io.Discard, br)
+			})
+			s, resp := openWS(t, b, wsHandshake+"Authorization: Bearer "+dummy+"\r\n\r\n")
+			if resp.Code != 101 {
+				t.Fatalf("code %d", resp.Code)
+			}
+			_, _ = io.Copy(io.Discard, s.br)
+			if err := waitErr(s); !errors.Is(err, ErrWSFragment) {
+				t.Fatalf("err=%v want ErrWSFragment", err)
+			}
+		})
 	}
 }
