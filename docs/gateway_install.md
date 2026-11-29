@@ -224,7 +224,7 @@ This is the install path until v1. The README gives the commands. Build from the
 
 The version floor of a bundle is the commit time of HEAD. Thus `pf upgrade` refuses a commit that is older than the installed one.
 
-You can also run the same steps on the Pi itself, with Go 1.27.3 for arm64 installed there. Then there is no `scp`, and `PF_BUNDLE` is `dist/$V/pf-bundle-$V-arm64.tar`. The build is slower, and the signing key is on the box that it protects.
+You can also run the same steps on the Pi itself, with Go 1.27.4 for arm64 installed there. Then there is no `scp`, and `PF_BUNDLE` is `dist/$V/pf-bundle-$V-arm64.tar`. The build is slower, and the signing key is on the box that it protects.
 
 From v1, a box that you installed from a release trusts only the release key. To also accept your bundles, add a second line to `/etc/pi-fortress/release-signers`: `release@pi-fortress namespaces="pi-fortress-dist" <your public key>`. `ssh-keygen -Y verify` accepts a signature from each line.
 
