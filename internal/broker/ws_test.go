@@ -497,8 +497,8 @@ func TestWebSocketTokenInControlFrameStripped(t *testing.T) {
 	}
 }
 
-// Repeated WebSocket or Connection fields must not bypass upgrade detection
-// or handshake validation.
+// Repeated WebSocket and Connection header fields are all checked during
+// upgrade detection and handshake validation.
 func TestRepeatedUpgradeAndWebSocketHeaders(t *testing.T) {
 	t.Run("non-ws upgrade hidden in repeated headers refused", func(t *testing.T) {
 		for _, extra := range []string{
