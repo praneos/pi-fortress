@@ -962,11 +962,16 @@ sysctl -w net.ipv4.ip_forward=1 >/dev/null ||
 # The same coupling across a reboot, where no apply runs: nftables.service
 # replays /etc/nftables.conf. Forwarding follows only if OUR table loaded
 # with it. A box that still has the stock Debian accept-policy conf loads
-# it, finds no inet fortress, and stays closed. ExecStopPost is the other
-# half: `systemctl stop nftables` flushes the ruleset. If ip_forward stays
-# at 1 after that, it is the same open router by a different route.
+# it, finds no inet fortress, and stays closed. After=systemd-sysctl.service
+# orders this unit after /etc/sysctl.d/99-pi-fortress.conf (ip_forward=0)
+# so systemd-sysctl cannot overwrite ExecStartPost on boot. ExecStopPost is
+# the other half: `systemctl stop nftables` flushes the ruleset. If ip_forward
+# stays at 1 after that, it is the same open router by a different route.
 install -d -m 0755 /etc/systemd/system/nftables.service.d
 cat >"${WORKDIR}/10-pi-fortress-forward.conf" <<'EOF'
+[Unit]
+After=systemd-sysctl.service
+
 [Service]
 ExecStartPost=-/bin/sh -c 'nft list table inet fortress >/dev/null 2>&1 && sysctl -w net.ipv4.ip_forward=1 >/dev/null'
 ExecStopPost=-/bin/sh -c 'sysctl -w net.ipv4.ip_forward=0 >/dev/null'

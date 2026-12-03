@@ -2463,12 +2463,16 @@ _fwd_line="$(grep -n '^sysctl -w net.ipv4.ip_forward=1' "${apply}" | head -1 | c
 [[ -n "${_fwd_line}" ]] || fail "apply.sh never enables ip_forward; the Pi would route nothing"
 [[ "${_fwd_line}" -gt "${_nft_line}" ]] ||
   fail "apply.sh enables ip_forward (line ${_fwd_line}) before the ruleset is loaded (line ${_nft_line})"
-# Boot and shutdown have the same coupling. The drop-in enables forwarding
-# only if our table came up with /etc/nftables.conf. It disables forwarding
-# when the ruleset is flushed.
-grep -qF "ExecStartPost=-/bin/sh -c 'nft list table inet fortress >/dev/null 2>&1 && sysctl -w net.ipv4.ip_forward=1 >/dev/null'" "${apply}" ||
+# Boot and shutdown have the same coupling. The drop-in orders nftables
+# after systemd-sysctl (which loads ip_forward=0), enables forwarding
+# only if our table came up with /etc/nftables.conf, and disables
+# forwarding when the ruleset is flushed.
+awk '/cat >"\$\{WORKDIR\}\/10-pi-fortress-forward\.conf" <<\x27EOF\x27/,/^EOF$/' "${apply}" >"${tmp}/forward-dropin"
+grep -qx 'After=systemd-sysctl.service' "${tmp}/forward-dropin" ||
+  fail "10-pi-fortress-forward.conf does not order nftables.service after systemd-sysctl.service"
+grep -qF "ExecStartPost=-/bin/sh -c 'nft list table inet fortress >/dev/null 2>&1 && sysctl -w net.ipv4.ip_forward=1 >/dev/null'" "${tmp}/forward-dropin" ||
   fail "apply.sh does not gate boot-time forwarding on the fortress table being loaded"
-grep -qF "ExecStopPost=-/bin/sh -c 'sysctl -w net.ipv4.ip_forward=0 >/dev/null'" "${apply}" ||
+grep -qF "ExecStopPost=-/bin/sh -c 'sysctl -w net.ipv4.ip_forward=0 >/dev/null'" "${tmp}/forward-dropin" ||
   fail "apply.sh leaves forwarding on after the ruleset is flushed"
 grep -qF 'install -m 0644 "${WORKDIR}/10-pi-fortress-forward.conf" /etc/systemd/system/nftables.service.d/10-pi-fortress-forward.conf' "${apply}" ||
   fail "apply.sh does not install the nftables.service forwarding drop-in"
