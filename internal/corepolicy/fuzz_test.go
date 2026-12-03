@@ -7,11 +7,11 @@ import (
 	"testing"
 )
 
-func fuzzPolicy(t *testing.T) *Policy {
+func fuzzPolicy(tb testing.TB) *Policy {
 	_, file, _, _ := runtime.Caller(0)
 	p, err := Load(filepath.Join(filepath.Dir(file), "..", "..", "vm", "policy", "core.hosts"))
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	return p
 }
@@ -25,8 +25,8 @@ func FuzzAuthority(f *testing.F) {
 	f.Add("api.anthropic.com", "x.api.anthropic.com")
 	f.Add("x..api.anthropic.com", "")
 	f.Add("api.anthropic.com", "x..api.anthropic.com")
+	p := fuzzPolicy(f)
 	f.Fuzz(func(t *testing.T, sni, host string) {
-		p := fuzzPolicy(t)
 		ok := p.Authority(sni, host)
 		if !ok {
 			return

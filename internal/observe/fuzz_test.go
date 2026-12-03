@@ -3,7 +3,6 @@ package observe
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 )
@@ -35,8 +34,13 @@ func FuzzIngestDNS(f *testing.F) {
 			t.Fatalf("dns table %d over cap", len(st.DNS))
 		}
 		for name, rec := range st.DNS {
-			if strings.ContainsAny(name, "\r\n\x00") || strings.ContainsAny(rec.Src, "\r\n\x00") {
-				t.Fatalf("control bytes recorded: %q %q", name, rec.Src)
+			for _, field := range []string{name, rec.Src} {
+				for i := 0; i < len(field); i++ {
+					b := field[i]
+					if b < 0x20 || b == 0x7f || (b >= 0x80 && b <= 0x9f) {
+						t.Fatalf("control byte 0x%02x recorded in %q / %q", b, name, rec.Src)
+					}
+				}
 			}
 			if !InNet(rec.Src, "10.77.0.0/24") {
 				t.Fatalf("source %q outside agent net recorded for %q", rec.Src, name)

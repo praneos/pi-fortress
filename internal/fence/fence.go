@@ -665,7 +665,7 @@ func newScanner(ctx Ctx, req *httpwire.Request, pol *corepolicy.Policy, idx *sec
 
 func plan(s *scanner, req *httpwire.Request) PlanResult {
 	out := PlanResult{BodyMode: BodyStream, Inject: s.inject, Kinds: s.kinds}
-	if IsOAuthPath(req.Target) || (!req.Chunked && req.ContentLength >= 0 && req.ContentLength <= maxBodyBuf) {
+	if IsOAuthPath(req.Target) || (req.Chunked && hasJSONContentType(req)) || (!req.Chunked && req.ContentLength >= 0 && req.ContentLength <= maxBodyBuf) {
 		out.BodyMode = BodyBuffer
 	}
 	s.noteMethod(req.Method)
@@ -853,15 +853,18 @@ func decodeLayer(coding string, b []byte, bud *scanBudget) (decoded []byte, fiel
 	return nil, nil, false
 }
 
-// inflate undoes the deflate coding: the zlib-wrapped form.
+// inflate undoes the deflate coding: the zlib-wrapped form. Trailing bytes
+// after the zlib trailer fail the decode, because the fence forwards the
+// raw body and does not scan bytes that the decoder did not read.
 func inflate(b []byte, bud *scanBudget) (decoded []byte, fields [][]byte, ok bool) {
-	r, err := zlib.NewReader(bytes.NewReader(b))
+	br := bytes.NewReader(b)
+	r, err := zlib.NewReader(br)
 	if err != nil {
 		return nil, nil, false
 	}
 	defer r.Close()
 	out, err := readBody(budgetReader{r, bud}, maxDecodedBody+1, -1, true)
-	if err != nil || int64(len(out)) > maxDecodedBody {
+	if err != nil || int64(len(out)) > maxDecodedBody || br.Len() != 0 {
 		return nil, nil, false
 	}
 	return out, nil, true
@@ -935,7 +938,9 @@ func (s *scanner) noteEncodedBody(decoded []byte) {
 	bs.placed, bs.place = true, nil
 	bs.noteAll(decoded, "body")
 	for _, sl := range bs.idx.Lives {
-		if bs.keeps(sl) {
+		// A refresh token is allowed only as the plain refresh_token value
+		// on the refresh path, never inside a compressed or escaped body.
+		if bs.keeps(sl) && sl.Kind != refreshKind {
 			continue
 		}
 		if httpwire.Contains(decoded, []byte(sl.Live)) {
@@ -1067,6 +1072,13 @@ func (s *scanner) intakeBody(reserve func(n int64) bool, req *httpwire.Request, 
 	}
 	bud := &scanBudget{reserve: reserve}
 	if len(encs) > 0 {
+		// The refresh endpoint carries the refresh token in the plain body
+		// so the broker can bind it to its slot. An encoded refresh body
+		// cannot be rewritten or bound.
+		if s.refresh {
+			s.refuse(CauseEncodedBody, "", "", "body")
+			return body, nil
+		}
 		// The fence never rewrites it in either case (5.3b): a clean
 		// decode only proves that the compressed bytes can go out as they are.
 		// Each gzip header field gets the scan of the body, one field at a

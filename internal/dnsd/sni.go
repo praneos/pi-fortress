@@ -16,6 +16,7 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 
 	"pi-fortress/internal/base"
+	"pi-fortress/internal/gateset"
 	"pi-fortress/internal/netgate"
 	"pi-fortress/internal/nfq"
 	"pi-fortress/internal/tlssni"
@@ -407,6 +408,7 @@ func (c *sniCheck) judge(ctx context.Context, key sniFlowKey, h tlssni.Hello) (u
 	case blocked:
 		return sniBad, h.ServerName + " is blocked"
 	}
+	addrs = gateset.Public(append([]netip.Addr(nil), addrs...))
 	dst := key.dst.Addr()
 	for _, a := range addrs {
 		if a == dst {
@@ -428,7 +430,11 @@ func (c *sniCheck) judge(ctx context.Context, key sniFlowKey, h tlssni.Hello) (u
 	}
 	if h.ECH {
 		if inPrefixes(c.ech, dst) {
-			return sniOK, ""
+			for _, a := range addrs {
+				if inPrefixes(c.ech, a) {
+					return sniOK, ""
+				}
+			}
 		}
 		return sniBad, fmt.Sprintf("ECH to %s (outer name %s) outside the /24 of its answers and the ECH ranges", dst, h.ServerName)
 	}

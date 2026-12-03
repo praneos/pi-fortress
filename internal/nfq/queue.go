@@ -23,6 +23,9 @@ var logf = log.Printf
 // TLS flow in progress, it stopped responding until systemd killed it 90 s later.
 const recvWait = 250 * time.Millisecond
 
+// configWait bounds how long sendConfig waits for its matching NLMSG_ERROR ack.
+var configWait = 2 * time.Second
+
 // Open binds queue num with copy mode packet (range 0xffff) and flags
 // NFQA_CFG_F_GSO. No FAIL_OPEN: when no caller reads, the kernel drops
 // (the caller relies on fail-closed).
@@ -38,6 +41,12 @@ func Open(num uint16) (*Queue, error) {
 	// Best effort: a full kernel socket buffer causes ENOBUFS packet
 	// drops (Recv handles them). It is not a fatal error here.
 	_ = syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_RCVBUF, 1<<20)
+	// Set the receive timeout before config calls so waiting for an ack is
+	// bounded.
+	if err := setRecvWait(fd); err != nil {
+		syscall.Close(fd)
+		return nil, err
+	}
 
 	q := &Queue{fd: fd, num: num}
 
@@ -65,11 +74,6 @@ func Open(num uint16) (*Queue, error) {
 	maxlen := uint32(1024)
 	q.sendConfig(cfgFields{maxlen: &maxlen}, true)
 
-	// After the config steps. The code reads their acks with no deadline.
-	if err := setRecvWait(fd); err != nil {
-		syscall.Close(fd)
-		return nil, err
-	}
 	return q, nil
 }
 
@@ -81,11 +85,12 @@ func setRecvWait(fd int) error {
 	return nil
 }
 
-// sendConfig sends one NFQNL_MSG_CONFIG message and waits for its ack.
+// sendConfig sends one NFQNL_MSG_CONFIG message and waits for its matching ack.
 // ignoreErr ignores the send/recv error and a nonzero-errno ack. It is for
 // steps that only old kernels need, which do not have them.
 func (q *Queue) sendConfig(f cfgFields, ignoreErr bool) error {
-	msg := encodeConfig(q.nextSeq(), q.num, f)
+	seq := q.nextSeq()
+	msg := encodeConfig(seq, q.num, f)
 	dst := &syscall.SockaddrNetlink{Family: syscall.AF_NETLINK}
 	if err := syscall.Sendto(q.fd, msg, 0, dst); err != nil {
 		if ignoreErr {
@@ -93,18 +98,40 @@ func (q *Queue) sendConfig(f cfgFields, ignoreErr bool) error {
 		}
 		return fmt.Errorf("nfq: send config: %w", err)
 	}
+	return q.waitConfigAck(seq, ignoreErr)
+}
+
+func (q *Queue) waitConfigAck(seq uint32, ignoreErr bool) error {
 	buf := make([]byte, 65536)
-	n, _, err := syscall.Recvfrom(q.fd, buf, 0)
-	if err != nil {
-		if ignoreErr {
+	deadline := time.Now().Add(configWait)
+	for {
+		n, _, err := syscall.Recvfrom(q.fd, buf, 0)
+		if err != nil {
+			if (err == syscall.EINTR || err == syscall.EAGAIN || err == syscall.ENOBUFS) && time.Now().Before(deadline) {
+				continue
+			}
+			if ignoreErr {
+				return nil
+			}
+			return fmt.Errorf("nfq: recv ack: %w", err)
+		}
+		found, err := parseConfigAck(buf[:n], seq)
+		if err != nil {
+			if ignoreErr {
+				return nil
+			}
+			return err
+		}
+		if found {
 			return nil
 		}
-		return fmt.Errorf("nfq: recv ack: %w", err)
+		if !time.Now().Before(deadline) {
+			if ignoreErr {
+				return nil
+			}
+			return fmt.Errorf("nfq: recv ack: timed out waiting for seq %d", seq)
+		}
 	}
-	if _, err := parseMessages(buf[:n]); err != nil && !ignoreErr {
-		return err
-	}
-	return nil
 }
 
 func (q *Queue) nextSeq() uint32 {

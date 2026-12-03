@@ -17,9 +17,18 @@ for pkg in $("${go}" list "${pattern}"); do
     # In a short run that is most of the time. 5000 calls is enough.
     if out="$("${go}" test "${pkg}" -run '^$' -fuzz "^${fz}\$" -fuzztime "${secs}s" -fuzzminimizetime 5000x 2>&1)"; then
       # A target that calls f.Skip passes without a fuzz run, and prints no
-      # progress line. Say so, and do not leave the row blank.
+      # progress line. Flag unexpected skips as failures so a broken seed or
+      # fixture never silently skips a target.
       line="$(echo "${out}" | grep -E '^fuzz: elapsed' | tail -1 | sed -E 's/.*execs: ([0-9]+).*new interesting: [0-9]+ \(total: ([0-9]+)\).*/execs=\1 corpus=\2/' || true)"
-      echo "${line:-skipped (no fuzzing ran)}"
+      if [[ -n "${line}" ]]; then
+        echo "${line}"
+      elif [[ "${fz}" == "FuzzDiffRequestStrict" ]]; then
+        echo "skipped (intentional)"
+      else
+        echo "FAIL (unexpected skip)"
+        echo "${out}" | sed 's/^/    /'
+        fail=1
+      fi
     else
       echo "FAIL"
       # All except the progress lines. Never let this pipeline decide the

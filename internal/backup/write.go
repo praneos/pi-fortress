@@ -75,7 +75,7 @@ func (c Config) files() ([]entry, error) {
 		return nil, err
 	}
 	for _, e := range segs {
-		if e.IsDir() || filepath.Ext(e.Name()) != ".env" {
+		if e.IsDir() || !segEnvName.MatchString(e.Name()) {
 			continue
 		}
 		n := SegmentsDir + "/" + e.Name()

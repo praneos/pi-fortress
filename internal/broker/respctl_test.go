@@ -109,3 +109,23 @@ func TestResponsePlaceholderInNameIs502(t *testing.T) {
 		})
 	}
 }
+
+// A live value in a response field name cannot be rewritten either, and
+// field names are case-insensitive in HTTP. Any letter case must give 502.
+func TestResponseLiveValueInNameAnyCaseIs502(t *testing.T) {
+	b, _ := testBroker(t)
+	live := "sk-ant-oat01-" + strings.Repeat("a", 64) // lower-case form of labSlots' CLAUDE_OAT
+	head := "HTTP/1.1 200 OK\r\nX-" + live + ": 1\r\nContent-Length: 2\r\n\r\nhi"
+	rawUpstream(t, b, func(i int, req *httpwire.Request, c net.Conn) bool {
+		_, _ = io.WriteString(c, head)
+		return false
+	})
+	s := open(t, b, anthropic)
+	s.send("GET / HTTP/1.1\r\nHost: api.anthropic.com\r\n\r\n")
+	if resp := s.read(); resp.Code != 502 {
+		t.Fatalf("code %d, want 502", resp.Code)
+	}
+	if err := s.close(); !errors.Is(err, ErrLiveName) {
+		t.Fatalf("err=%v, want ErrLiveName", err)
+	}
+}

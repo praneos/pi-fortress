@@ -175,3 +175,49 @@ func TestOverlappingValuesLeaveNothing(t *testing.T) {
 		t.Errorf("streamed chained overlap: %q %v", streamed, err)
 	}
 }
+
+// A long chain of self-overlapping matches must stream with bounded carry
+// memory and match ReplaceAll byte for byte.
+func TestScrubberSelfOverlapBounded(t *testing.T) {
+	secret := append(append([]byte{'s'}, bytes.Repeat([]byte("A"), 30)...), 's')
+	pairs := [][2][]byte{{secret, []byte("[REDACTED]")}}
+	unit := secret[:len(secret)-1]
+	var in bytes.Buffer
+	for in.Len() < 256<<10 {
+		in.Write(unit)
+	}
+	in.WriteByte('s')
+	raw := in.Bytes()
+
+	wantCounts := make([]int, 1)
+	want := ReplaceAll(nil, raw, pairs, wantCounts)
+
+	sc := NewScrubber(bytes.NewReader(raw), pairs)
+	buf := make([]byte, 32*1024)
+	var got bytes.Buffer
+	maxBuf := 0
+	for {
+		n, err := sc.Read(buf)
+		if len(sc.Buf) > maxBuf {
+			maxBuf = len(sc.Buf)
+		}
+		if n > 0 {
+			got.Write(buf[:n])
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !bytes.Equal(got.Bytes(), want) {
+		t.Fatalf("stream output differs from ReplaceAll (%d vs %d bytes)", got.Len(), len(want))
+	}
+	if sc.Counts[0] != wantCounts[0] {
+		t.Fatalf("counts %v want %v", sc.Counts, wantCounts)
+	}
+	if maxBuf >= len(secret) {
+		t.Fatalf("carry buffer grew to %d bytes (limit < %d)", maxBuf, len(secret))
+	}
+}

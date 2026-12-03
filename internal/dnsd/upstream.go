@@ -345,7 +345,10 @@ func sameQuestion(req, resp []byte) bool {
 	if !ok || re != qe {
 		return false
 	}
-	for i := 12; i < qe; i++ {
+	// Fold ASCII case on the QNAME only; QTYPE and QCLASS (the last 4 bytes)
+	// are binary uint16 fields and must match byte for byte.
+	nameEnd := qe - 4
+	for i := 12; i < nameEnd; i++ {
 		a, b := req[i], resp[i]
 		if 'A' <= a && a <= 'Z' {
 			a += 'a' - 'A'
@@ -354,6 +357,11 @@ func sameQuestion(req, resp []byte) bool {
 			b += 'a' - 'A'
 		}
 		if a != b {
+			return false
+		}
+	}
+	for i := nameEnd; i < qe; i++ {
+		if req[i] != resp[i] {
 			return false
 		}
 	}

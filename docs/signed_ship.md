@@ -184,7 +184,8 @@ version took control. It does not include data that must never come
 back from an old copy:
 
 - The credential store (`broker/secrets.env` and its lock, staging
-  files and `secrets.disabled`).
+  files, `secrets.disabled` and `secrets.expires`).
+- The alert webhook (`alert.url`).
 - The engine CA key.
 - `mitm/`.
 - `mullvad.conf` and `wireguard/`.

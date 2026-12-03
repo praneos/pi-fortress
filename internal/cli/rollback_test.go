@@ -90,3 +90,78 @@ func TestRunRollbackRefusesTo(t *testing.T) {
 		}
 	}
 }
+
+func TestRunRollbackWithStateExplainsRestoredAndUntouchedState(t *testing.T) {
+	wantTerms := []string{
+		"secrets.env", "secrets.disabled", "secrets.expires", "alert.url",
+		"CA/WireGuard keys", "signers", "untouched",
+	}
+
+	var help bytes.Buffer
+	if code := runRollback([]string{"-h"}, nil, &help); code != 0 {
+		t.Fatalf("-h: code %d, stderr %q", code, help.String())
+	}
+	for _, want := range wantTerms {
+		if !strings.Contains(help.String(), want) {
+			t.Errorf("rollback -h missing %q:\n%s", want, help.String())
+		}
+	}
+
+	redirectApplyLock(t)
+	dir := t.TempDir()
+	tree := filepath.Join(dir, "opt", "pi-fortress")
+	etc := filepath.Join(dir, "etc")
+	lib := filepath.Join(dir, "lib")
+	releases := filepath.Join(dir, "releases")
+	for _, p := range []string{tree, tree + ".prev", etc, lib, filepath.Join(releases, "200")} {
+		if err := os.MkdirAll(p, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(tree, ".pf-ship-version"), []byte("200\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tree+".prev", ".pf-ship-version"), []byte("100\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(etc, "net.env"), []byte("PI_IP=10.77.0.1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := ship.SnapshotState(etc, lib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(releases, "200", "state.tar"), snap, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(releases, "200", "release.json"), []byte(`{"state_of":100}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	stubPF := filepath.Join(dir, "pf-stub")
+	if err := os.WriteFile(stubPF, []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	var errb bytes.Buffer
+	code := runRollback([]string{
+		"-with-state",
+		"-dir", tree,
+		"-etc-dir", etc,
+		"-lib-dir", lib,
+		"-version-file", filepath.Join(dir, "ship.version"),
+		"-log", filepath.Join(dir, "ship.jsonl"),
+		"-pending-file", filepath.Join(dir, "ship.pending"),
+		"-releases", releases,
+		"-state-version-file", filepath.Join(dir, "state.version"),
+		"-pf", stubPF,
+	}, nil, &errb)
+	if code != 0 {
+		t.Fatalf("code %d, stderr %q", code, errb.String())
+	}
+	msg := errb.String()
+	for _, want := range wantTerms {
+		if !strings.Contains(msg, want) {
+			t.Errorf("rollback -with-state stderr missing %q:\n%s", want, msg)
+		}
+	}
+}

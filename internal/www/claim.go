@@ -380,15 +380,16 @@ curl -fsS "http://$PI/setup.sh" -o "$S"
 	b.WriteString(`echo "` + c.SetupSHA256 + `  $S" | sha256sum -c
 sudo bash "$S" "$PI" '` + c.CASHA256 + `'
 `)
+	b.WriteString("(\numask 077\n")
 	if hasKind(c.Kinds, "CLAUDE_OAT") {
 		raw, _ := json.MarshalIndent(agentcreds.Doc(c.Slot), "", "  ")
-		b.WriteString("mkdir -p \"$HOME/.claude\"\ncat >\"$HOME/.claude/.credentials.json\" <<'PFEOF'\n" + string(raw) + "\nPFEOF\n")
+		b.WriteString("mkdir -p \"$HOME/.claude\"\ntouch \"$HOME/.claude/.credentials.json\"\nchmod 600 \"$HOME/.claude/.credentials.json\"\ncat >\"$HOME/.claude/.credentials.json\" <<'PFEOF'\n" + string(raw) + "\nPFEOF\n")
 	}
-	b.WriteString("mkdir -p \"$HOME/.pi-fortress\"\ncat >\"$HOME/.pi-fortress/env.sh\" <<'PFEOF'\n")
+	b.WriteString("mkdir -p \"$HOME/.pi-fortress\"\ntouch \"$HOME/.pi-fortress/env.sh\"\nchmod 600 \"$HOME/.pi-fortress/env.sh\"\ncat >\"$HOME/.pi-fortress/env.sh\" <<'PFEOF'\n")
 	for _, k := range c.Kinds {
 		b.WriteString("export " + k + "='" + secrets.Placeholder(c.Slot, k) + "'\n")
 	}
-	b.WriteString("PFEOF\necho 'pi-fortress: enrolled slot " + c.Slot + "; source ~/.pi-fortress/env.sh'\n")
+	b.WriteString("PFEOF\n)\necho 'pi-fortress: enrolled slot " + c.Slot + "; source ~/.pi-fortress/env.sh'\n")
 	if hasKind(c.Kinds, "GITHUB_TOKEN") {
 		b.WriteString(gitCredentials(c.Slot, c.GitHosts))
 	}

@@ -7,7 +7,6 @@ import (
 	"crypto/tls"
 	"net"
 	"net/netip"
-	"strings"
 	"time"
 
 	"pi-fortress/internal/httpwire"
@@ -196,29 +195,15 @@ func (u *upstream) headBy(t time.Time) func() {
 	return func() { ic.by = time.Time{} }
 }
 
-func connClose(v string) bool {
-	for tok := range strings.SplitSeq(strings.ToLower(v), ",") {
-		if strings.TrimSpace(tok) == "close" {
-			return true
-		}
-	}
-	return false
-}
-
 // reusableResp reports whether the upstream may carry another request
-// after this response: neither side asked to close, and an HTTP/1.0 origin
-// did not default to close.
+// after this response: neither side asked to close in any Connection field,
+// and an HTTP/1.0 origin did not default to close.
 func reusableResp(req *httpwire.Request, resp *httpwire.Response) bool {
-	if connClose(req.Get("Connection")) || connClose(resp.Get("Connection")) {
+	if hasHeaderToken(req.Values("Connection"), "close") || hasHeaderToken(resp.Values("Connection"), "close") {
 		return false
 	}
 	if resp.Proto == "HTTP/1.0" {
-		for tok := range strings.SplitSeq(strings.ToLower(resp.Get("Connection")), ",") {
-			if strings.TrimSpace(tok) == "keep-alive" {
-				return true
-			}
-		}
-		return false
+		return hasHeaderToken(resp.Values("Connection"), "keep-alive")
 	}
 	return true
 }

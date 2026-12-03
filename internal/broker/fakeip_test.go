@@ -508,3 +508,29 @@ func TestFakeIPKeyShapedSNINeverInStripRow(t *testing.T) {
 		})
 	}
 }
+
+// A DNS record resolved for a Fake-IP destination must never dial the
+// internal echo fixture addresses 192.0.2.2 or 192.0.2.3.
+func TestFakeIPResolvedToEchoAddressDenied(t *testing.T) {
+	r := newFakeRig(t, "192.0.2.2", "192.0.2.3")
+	p := preamble.Preamble{SNI: "rebind.example", OrigDst: r.assign(t, "rebind.example")}
+	if body := roundtrip(t, r.b, p, "GET / HTTP/1.1\r\nHost: rebind.example\r\n\r\n"); body != "origin\n" {
+		t.Fatalf("body=%q", body)
+	}
+	if d := r.dials(); len(d) != 0 {
+		t.Fatalf("dialed %v", d)
+	}
+	if !strings.Contains(stripRows(t, r.strip), string(CauseFakeIPDestDenied)) {
+		t.Fatal("no strip row")
+	}
+
+	// When followed by a public address, skip the echo addresses and dial it.
+	r = newFakeRig(t, "192.0.2.2", "192.0.2.3", "1.1.1.1")
+	p = preamble.Preamble{SNI: "api.github.com", OrigDst: r.assign(t, "api.github.com")}
+	if body := roundtrip(t, r.b, p, "GET / HTTP/1.1\r\nHost: api.github.com\r\n\r\n"); body != upstreamOK {
+		t.Fatalf("body=%q", body)
+	}
+	if d := r.dials(); len(d) != 1 || d[0] != netip.MustParseAddrPort("1.1.1.1:443") {
+		t.Fatalf("dialed %v", d)
+	}
+}

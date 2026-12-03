@@ -87,7 +87,7 @@ func safeName(name string) bool {
 		return true
 	}
 	seg, ok := strings.CutPrefix(rest, SegmentsDir+"/")
-	return ok && seg != "" && !strings.Contains(seg, "/") && filepath.Ext(seg) == ".env"
+	return ok && segEnvName.MatchString(seg)
 }
 
 func Read(r io.Reader) (*Archive, error) {

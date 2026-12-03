@@ -42,10 +42,14 @@ func FuzzRewriteResponse(f *testing.F) {
 		pos := int(where) % (len(body) + 1)
 		body = body[:pos] + l0.Live + body[pos:] + l1.Live
 		h2 += l1.Live
-		resp := &httpwire.Response{Proto: "HTTP/1.1", Status: "200 OK", Code: 200, Body: []byte(body)}
+		status := "200 OK"
+		if where%2 == 0 {
+			status = "200 " + l0.Live
+		}
+		resp := &httpwire.Response{Proto: "HTTP/1.1", Status: status, Code: 200, Body: []byte(body)}
 		resp.SetInPlace("Content-Type", h1)
-		resp.SetInPlace("Set-Cookie", "a="+h2)
-		resp.SetInPlace("Set-Cookie", "b="+h2)
+		resp.Append("Set-Cookie", "a="+h2)
+		resp.Append("Set-Cookie", "b="+h2)
 		hit, err := rewriteResponse(resp, slots)
 		if err != nil {
 			t.Fatal(err)
@@ -60,7 +64,11 @@ func FuzzRewriteResponse(f *testing.F) {
 				t.Fatalf("live %s survived rewrite\n%q", sl.Kind, o)
 			}
 		}
-		if bytes.Count(o, []byte(l0.Dummy)) < 1 || bytes.Count(o, []byte(l1.Dummy)) < 2 {
+		wantL0 := 1
+		if where%2 == 0 {
+			wantL0 = 2
+		}
+		if bytes.Count(o, []byte(l0.Dummy)) < wantL0 || bytes.Count(o, []byte(l1.Dummy)) < 3 {
 			t.Fatalf("placeholders missing\n%q", o)
 		}
 		seen := map[string]bool{}
@@ -69,6 +77,17 @@ func FuzzRewriteResponse(f *testing.F) {
 		}
 		if !seen[secrets.EnvKey(l0.ID, l0.Kind)] || !seen[secrets.EnvKey(l1.ID, l1.Kind)] {
 			t.Fatalf("hit list %v misses a slot", hit)
+		}
+
+		// A live value in any letter case inside a header name must be refused.
+		badName := &httpwire.Response{Proto: "HTTP/1.1", Status: "200 OK", Code: 200}
+		if where%2 == 0 {
+			badName.Append("X-"+strings.ToLower(l0.Live), "1")
+		} else {
+			badName.Append("X-"+strings.ToUpper(l1.Live), "1")
+		}
+		if _, err := rewriteHeaders(badName, slots); err != ErrLiveName {
+			t.Fatalf("header name with folded live value returned %v, want ErrLiveName", err)
 		}
 	})
 }
@@ -105,14 +124,18 @@ func FuzzWSHeader(f *testing.F) {
 		{0x89, 0x04, 'p', 'i', 'n', 'g'},
 		{0x80, 0x00},
 	} {
-		f.Add(seed)
+		f.Add(seed, uint32(0))
+		f.Add(seed, uint32(128))
 	}
-	f.Fuzz(func(t *testing.T, data []byte) {
+	f.Fuzz(func(t *testing.T, data []byte, max uint32) {
 		r := bytes.NewReader(data)
 		br := bufio.NewReader(r)
-		h, err := readWSHeader(br, 0)
+		h, err := readWSHeader(br, int64(max))
 		if err != nil {
 			return
+		}
+		if max > 0 && h.length > int64(max) {
+			t.Fatalf("frame length %d exceeds max %d", h.length, max)
 		}
 		used := len(data) - r.Len() - br.Buffered()
 		if used != len(h.raw) || !bytes.Equal(h.raw, data[:used]) {

@@ -52,7 +52,7 @@ func refAllowed(name string, lab bool) bool {
 	return false
 }
 
-func fuzzForward(t *testing.T) *Forward {
+func fuzzForward(t testing.TB) *Forward {
 	t.Helper()
 	dir := t.TempDir()
 	ap, cp := filepath.Join(dir, "allow.domains"), filepath.Join(dir, "core.hosts")
@@ -83,13 +83,13 @@ func FuzzForwardAllowed(f *testing.F) {
 		f.Add(s, false)
 		f.Add(s, true)
 	}
+	fw := fuzzForward(f)
 	f.Fuzz(func(t *testing.T, name string, lab bool) {
 		// All callers normalize. Some normalize a name that another caller
 		// already normalized. The two passes must agree.
 		if n := normHost(name); normHost(n) != n {
 			t.Fatalf("normHost(%q) = %q, and again %q", name, n, normHost(n))
 		}
-		fw := fuzzForward(t)
 		got := fw.Allowed(name, lab)
 		if want := refAllowed(name, lab); got != want {
 			t.Fatalf("Allowed(%q, lab=%v) = %v, policy text says %v", name, lab, got, want)

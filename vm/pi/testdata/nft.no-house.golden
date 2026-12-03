@@ -123,7 +123,7 @@ table inet fortress {
     oifname "lo" accept
     meta skuid "pf-engine" counter drop
     meta skuid "pf-broker" ip daddr @reserved_v4 counter drop
-    meta skuid "pf-broker" tcp dport 443 accept
+    meta skuid "pf-broker" meta nfproto ipv4 tcp dport 443 accept
     meta skuid "pf-broker" counter drop
   }
 

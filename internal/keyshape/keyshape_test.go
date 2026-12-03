@@ -202,6 +202,8 @@ func FuzzMatchSameAsEachRun(f *testing.F) {
 	f.Add("a.k.i.a.q.7.q.7.q.7.q.7.q.7.q.7.q.7.q.7.evil.example")
 	f.Add("x-ak.ia.q7.q7.q7.q7.q7.q7.q7.q7.evil")
 	f.Add("pf._0.12.34.56.78.9a.bc.de.f_.CL.AU.DE._O.AT.evil.example")
+	f.Add(strings.Repeat("\u023a", 32) + "-g.hp_" + strings.Repeat("A", 36) + "." + strings.Repeat("\u212a", 16) + ".example.com")
+	f.Add("\u017fk-ant-api03-" + strings.Repeat("a", 95) + ".example.com")
 	f.Fuzz(func(t *testing.T, name string) {
 		if len(name) > 300 {
 			return
@@ -229,5 +231,23 @@ func TestFormsOfShippedRules(t *testing.T) {
 	}
 	if Rule(f.anch, "x"+"ghp_"+strings.Repeat("A", 36)) != "" || Rule(f.anch, "ghp_"+strings.Repeat("A", 36)) != "github_classic" {
 		t.Fatal("anch is not anchored at the start")
+	}
+}
+
+// Unicode runes whose lowercase forms expand (U+023A) and contract (U+212A)
+// must not shift the prefilter offset of Match when their byte deltas cancel.
+func TestMatchUTF8CaseFoldLengthCancel(t *testing.T) {
+	all, heads := shippedRules(t)
+	padBefore := strings.Repeat("\u023a", 32)
+	padAfter := strings.Repeat("\u212a", 16)
+	for name, qname := range map[string]string{
+		"github":      padBefore + "-g.hp_" + strings.Repeat("A", 36) + "." + padAfter + ".example.com",
+		"placeholder": padBefore + "-p.f_a1b2c3d4e5f67890_GITHUB_TOKEN." + padAfter + ".example.com",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := Match(all, heads, qname); got == "" {
+				t.Fatalf("Match(%q) missed split token", qname)
+			}
+		})
 	}
 }

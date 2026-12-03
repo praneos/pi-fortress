@@ -341,3 +341,45 @@ func TestCloseDelimitedNotReused(t *testing.T) {
 	}
 	<-errc
 }
+
+func TestReusableRespInspectsAllConnectionHeaders(t *testing.T) {
+	reqCloseSecond, err := httpwire.ReadRequest(bufio.NewReader(strings.NewReader(
+		"GET / HTTP/1.1\r\nHost: api.anthropic.com\r\nConnection: keep-alive\r\nConnection: close\r\n\r\n",
+	)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqPlain, err := httpwire.ReadRequest(bufio.NewReader(strings.NewReader(
+		"GET / HTTP/1.1\r\nHost: api.anthropic.com\r\n\r\n",
+	)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	respPlain, err := httpwire.ReadResponseHead(bufio.NewReader(strings.NewReader(
+		"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
+	)), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respCloseSecond, err := httpwire.ReadResponseHead(bufio.NewReader(strings.NewReader(
+		"HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+	)), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp10KeepSecond, err := httpwire.ReadResponseHead(bufio.NewReader(strings.NewReader(
+		"HTTP/1.0 200 OK\r\nConnection: x-other\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n",
+	)), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reusableResp(reqCloseSecond, respPlain) {
+		t.Fatal("second request Connection: close must disable reuse")
+	}
+	if reusableResp(reqPlain, respCloseSecond) {
+		t.Fatal("second response Connection: close must disable reuse")
+	}
+	if !reusableResp(reqPlain, resp10KeepSecond) {
+		t.Fatal("second HTTP/1.0 response Connection: keep-alive must allow reuse")
+	}
+}

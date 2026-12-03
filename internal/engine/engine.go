@@ -73,7 +73,16 @@ type Engine struct {
 	// (rowDue).
 	rowMu   sync.Mutex
 	rowLast map[string]time.Time
+
+	// preambleTimeout overrides preambleWriteTimeout, and dialBroker overrides
+	// dialing the unix socket so tests can exercise a stalled broker write.
+	preambleTimeout time.Duration
+	dialBroker      func() (net.Conn, error)
 }
+
+// preambleWriteTimeout bounds the write of the preamble to the broker socket
+// so a stalled broker cannot hold a handler goroutine indefinitely.
+const preambleWriteTimeout = 5 * time.Second
 
 // DefaultMaxPerSource is a quarter of the global 256. With the global cap
 // alone, one agent could pin each slot: a 10 s handshake window, then one
@@ -363,7 +372,11 @@ func (e *Engine) handle(ctx context.Context, c net.Conn, accepted time.Time, ins
 	// Dial the broker only for a client that finished a handshake, so a
 	// flood of bare ClientHellos never holds broker connections.
 	var broker net.Conn
-	if e.Sock != "" {
+	if e.dialBroker != nil {
+		if broker, err = e.dialBroker(); err != nil {
+			broker = nil
+		}
+	} else if e.Sock != "" {
 		if broker, err = net.DialTimeout("unix", e.Sock, 2*time.Second); err != nil {
 			broker = nil
 		}
@@ -385,11 +398,18 @@ func (e *Engine) handle(ctx context.Context, c net.Conn, accepted time.Time, ins
 		SNI:     h.SNI,
 		ALPN:    tc.ConnectionState().NegotiatedProtocol,
 	}
+	pwTimeout := e.preambleTimeout
+	if pwTimeout <= 0 {
+		pwTimeout = preambleWriteTimeout
+	}
+	_ = broker.SetWriteDeadline(time.Now().Add(pwTimeout))
 	if err := preamble.Encode(broker, p); err != nil {
 		e.logf("preamble sni=%s dst=%s err=%v", h.SNI, dst, err)
+		_ = tc.SetWriteDeadline(time.Now().Add(pwTimeout))
 		_, _ = io.WriteString(tc, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 9\r\nConnection: close\r\n\r\npreamble\n")
 		return
 	}
+	_ = broker.SetWriteDeadline(time.Time{})
 	hard := accepted.Add(e.MaxLife)
 	reason, rerr := splice(ctx, tc, broker, e.Idle, hard)
 	age := time.Since(accepted).Round(time.Millisecond)

@@ -123,7 +123,7 @@ func TestFakeIPSwapsTheAgentGateAndBlocksTheBrokersDials(t *testing.T) {
 		"ct state established,related accept",
 		`oifname "lo" accept`,
 		`meta skuid "pf-broker" ip daddr @reserved_v4 counter drop`,
-		`meta skuid "pf-broker" tcp dport 443 accept`,
+		`meta skuid "pf-broker" meta nfproto ipv4 tcp dport 443 accept`,
 		`meta skuid "pf-broker" counter drop`,
 	)
 
@@ -181,7 +181,7 @@ func TestFakeIPBrokerReachesAListedUpstream(t *testing.T) {
 		`meta skuid "pf-broker" ip daddr 9.9.9.9 udp dport 53 accept`,
 		`meta skuid "pf-broker" ip daddr 9.9.9.9 tcp dport 53 accept`,
 		`meta skuid "pf-broker" ip daddr @dns_bypass_v4 counter drop`,
-		`meta skuid "pf-broker" tcp dport 443 accept`)
+		`meta skuid "pf-broker" meta nfproto ipv4 tcp dport 443 accept`)
 	if strings.Contains(out, `meta skuid "pf-broker" ip daddr 9.9.9.9 tcp dport 443`) || strings.Contains(out, "dport 853 accept") {
 		t.Fatalf("the upstream carve opened more than port 53:\n%s", out)
 	}

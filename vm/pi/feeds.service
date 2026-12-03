@@ -63,7 +63,8 @@ MemoryDenyWriteExecute=yes
 RestrictAddressFamilies=AF_INET AF_INET6
 # What the unit can reach: loopback (the resolver stub on 127.0.0.1:53)
 # and public addresses through the uplink. IPAddressDeny takes out the
-# private, shared (100.64.0.0/10), link-local and multicast ranges. Thus
+# unspecified (0.0.0.0/8), private, shared (100.64.0.0/10), IPv4-mapped
+# IPv6 (::ffff:0:0/96), link-local and multicast ranges. Thus
 # no segment gateway address of the Pi (the engine, www, the resolvers of
 # each segment, sshd), no client and no host on the LAN of the uplink
 # (the router of the ISP). When an address is in both lists, the allow
@@ -72,7 +73,7 @@ RestrictAddressFamilies=AF_INET AF_INET6
 # resolver that is not loopback (the router of the uplink, from DHCP), the
 # drop-in of apply opens that address, and only it.
 IPAddressAllow=localhost
-IPAddressDeny=link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7
+IPAddressDeny=link-local multicast 0.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7 ::ffff:0:0/96
 # RestrictNetworkInterfaces=lo <WAN_IF> is in the drop-in
 # pi-fortress-feeds.service.d/uplink.conf, which apply writes from
 # net.env (lib/feeds.sh). The unit cannot use the agent, house, desk,

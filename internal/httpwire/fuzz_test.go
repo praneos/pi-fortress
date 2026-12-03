@@ -52,14 +52,30 @@ func pairsFrom(a, b, c string) [][2][]byte {
 }
 
 func FuzzReplaceAll(f *testing.F) {
-	f.Add("abcd bcd cd abcabc", "abc", "bcd", "cd")
-	f.Add("ssss sk-ant sk-ant-oat", "sk-ant-oat", "sk", "s")
-	f.Fuzz(func(t *testing.T, src, a, b, c string) {
-		pairs := pairsFrom(a, b, c)
-		got := ReplaceAll(nil, []byte(src), pairs, nil)
+	f.Add("abcd bcd cd abcabc", "abc", "bcd", "cd", false)
+	f.Add("ssss sk-ant sk-ant-oat", "sk-ant-oat", "sk", "s", false)
+	f.Add("sAAAsAAAsAAAsAAAs", "sAAAs", "AAAs", "sA", true)
+	f.Fuzz(func(t *testing.T, src, a, b, c string, padded bool) {
+		var pairs [][2][]byte
+		if padded {
+			pad := func(s string, ch byte) []byte { return bytes.Repeat([]byte{ch}, len(s)) }
+			pairs = [][2][]byte{{[]byte(a), pad(a, 'X')}, {[]byte(b), pad(b, 'Y')}, {[]byte(c), pad(c, 'Z')}}
+		} else {
+			pairs = pairsFrom(a, b, c)
+		}
+		counts := make([]int, len(pairs))
+		got := ReplaceAll(nil, []byte(src), pairs, counts)
 		want := naiveReplace([]byte(src), pairs)
 		if !bytes.Equal(got, want) {
-			t.Fatalf("ReplaceAll(%q, %q %q %q) = %q, want %q", src, a, b, c, got, want)
+			t.Fatalf("ReplaceAll(%q, %q %q %q, padded=%v) = %q, want %q", src, a, b, c, padded, got, want)
+		}
+		if padded && len(got) != len(src) {
+			t.Fatalf("padded ReplaceAll changed length %d -> %d", len(src), len(got))
+		}
+		for i, p := range pairs {
+			if len(p[0]) == 0 && counts[i] != 0 {
+				t.Fatalf("empty pattern %d counted %d times", i, counts[i])
+			}
 		}
 	})
 }
@@ -75,13 +91,26 @@ func FuzzIndex(f *testing.F) {
 }
 
 func FuzzScrubber(f *testing.F) {
-	f.Add("abc SECRET abc SECRET", "SECRET", "abc", int64(1))
-	f.Fuzz(func(t *testing.T, src, a, b string, seed int64) {
+	f.Add("abc SECRET abc SECRET", "SECRET", "abc", int64(1), false)
+	f.Add("sAAAsAAAsAAAsAAAsAAAs", "sAAAs", "AAAs", int64(7), true)
+	f.Add("AAAAxyzBBBBxyzBBBB", "AAAAxyz", "xyzBBBB", int64(3), true)
+	f.Fuzz(func(t *testing.T, src, a, b string, seed int64, padded bool) {
 		if a == "" && b == "" {
 			return
 		}
-		pairs := [][2][]byte{{[]byte(a), []byte("[a]")}, {[]byte(b), []byte("")}}
-		want := ReplaceAll(nil, []byte(src), pairs, nil)
+		var pairs [][2][]byte
+		if padded {
+			pairs = [][2][]byte{
+				{[]byte(a), bytes.Repeat([]byte{'*'}, len(a))},
+				{[]byte(b), bytes.Repeat([]byte{'#'}, len(b))},
+			}
+		} else {
+			pairs = [][2][]byte{{[]byte(a), []byte("[a]")}, {[]byte(b), []byte("")}}
+		}
+		maxPat := max(len(a), len(b))
+		wantCounts := make([]int, len(pairs))
+		want := ReplaceAll(nil, []byte(src), pairs, wantCounts)
+
 		rnd := rand.New(rand.NewSource(seed))
 		sc := NewScrubber(&randReader{r: bytes.NewReader([]byte(src)), rnd: rnd}, pairs)
 		got, err := io.ReadAll(sc)
@@ -89,7 +118,36 @@ func FuzzScrubber(f *testing.F) {
 			t.Fatal(err)
 		}
 		if !bytes.Equal(got, want) {
-			t.Fatalf("scrubber %q, want %q", got, want)
+			t.Fatalf("scrubber Read %q, want %q", got, want)
+		}
+		for i := range wantCounts {
+			if sc.Counts[i] != wantCounts[i] {
+				t.Fatalf("scrubber Read counts %v, want %v", sc.Counts, wantCounts)
+			}
+		}
+
+		// Also drive via Push in random chunks and verify the carry buffer stays
+		// strictly below maxPat after every Push.
+		scPush := NewScrubber(nil, pairs)
+		rnd2 := rand.New(rand.NewSource(seed ^ 0x55))
+		var pushed []byte
+		rem := []byte(src)
+		for len(rem) > 0 {
+			n := rnd2.Intn(len(rem)) + 1
+			pushed = scPush.Push(pushed, rem[:n], false)
+			if len(scPush.Buf) >= maxPat {
+				t.Fatalf("Push carry buffer %d >= maxPat %d", len(scPush.Buf), maxPat)
+			}
+			rem = rem[n:]
+		}
+		pushed = scPush.Push(pushed, nil, true)
+		if !bytes.Equal(pushed, want) {
+			t.Fatalf("scrubber Push %q, want %q", pushed, want)
+		}
+		for i := range wantCounts {
+			if scPush.Counts[i] != wantCounts[i] {
+				t.Fatalf("scrubber Push counts %v, want %v", scPush.Counts, wantCounts)
+			}
 		}
 	})
 }
@@ -178,8 +236,14 @@ func FuzzReadResponseHead(f *testing.F) {
 			}
 			t.Fatalf("re-read failed: %v\n%q", err, wire)
 		}
-		if again.Code != resp.Code {
-			t.Fatalf("code %d -> %d", resp.Code, again.Code)
+		if again.Code != resp.Code || again.Status != resp.Status {
+			t.Fatalf("round trip changed status: %d %q -> %d %q", resp.Code, resp.Status, again.Code, again.Status)
+		}
+		if err := again.Buffer(1 << 20); err != nil {
+			t.Fatalf("re-buffer failed: %v", err)
+		}
+		if !bytes.Equal(again.Body, resp.Body) {
+			t.Fatalf("round trip changed body %q -> %q", resp.Body, again.Body)
 		}
 	})
 }

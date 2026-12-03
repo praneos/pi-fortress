@@ -9,9 +9,24 @@ import (
 )
 
 func FuzzDecodeGarbage(f *testing.F) {
+	var valid bytes.Buffer
+	_ = Encode(&valid, &Preamble{
+		Src:     netip.MustParseAddrPort("10.77.0.10:12345"),
+		OrigDst: netip.MustParseAddrPort("93.184.216.34:443"),
+		SNI:     "api.anthropic.com",
+		ALPN:    "http/1.1",
+	})
+	f.Add(valid.Bytes())
+	f.Add([]byte("PFB1\x00\x00\x00\x02{}"))
 	f.Add([]byte(`{"src":"1.2.3.4:5","orig_dst":"5.6.7.8:443","sni":"a.b"}` + "\n"))
 	f.Fuzz(func(t *testing.T, raw []byte) {
-		_, _ = Decode(bufio.NewReader(bytes.NewReader(raw)))
+		p, err := Decode(bufio.NewReader(bytes.NewReader(raw)))
+		if err != nil {
+			return
+		}
+		if !ValidSNI(p.SNI) {
+			t.Fatalf("Decode accepted invalid SNI %q", p.SNI)
+		}
 	})
 }
 

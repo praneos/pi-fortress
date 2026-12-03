@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"pi-fortress/internal/nfq"
 )
 
 // harness runs a Server in a temporary directory. The test process is
@@ -457,4 +459,69 @@ func TestBucket(t *testing.T) {
 	if !b.take(t0.Add(time.Hour)) {
 		t.Fatal("no token after an hour")
 	}
+}
+
+// New refuses any configured gate set that is not a resolver set.
+func TestNewValidatesGateSets(t *testing.T) {
+	dir := t.TempDir()
+	long := "resolved_" + strings.Repeat("a", maxSetName) + "_v4"
+	for _, bad := range []string{"", "blacklist_v4", "direct_ip_v4", "resolved_v4; flush ruleset", long} {
+		_, err := New(Config{
+			Dir:       dir,
+			DNSConfig: DNSConfig{Table: "inet fortress", Sets: []string{"resolved_v4", bad}},
+			DNS:       me(),
+			DNSGroup:  os.Getgid(),
+			NoCT:      true,
+		})
+		if err == nil || !strings.Contains(err.Error(), "not a resolver set") {
+			t.Errorf("New with set %q = %v, want resolver set error", bad, err)
+		}
+	}
+}
+
+// An accepted connection that sends no first message is closed after firstWait.
+// After the first message, the deadline is cleared so pooled GATE connections
+// and long-lived SNI relays stay open while idle.
+func TestInitialReadDeadline(t *testing.T) {
+	h, fq, _ := sniHarness(t, func(c *Config) {
+		c.firstWait = 50 * time.Millisecond
+	})
+	silent, err := dial(h.sock("dns.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+	buf := make([]byte, 16)
+	silent.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := readMsg(silent, buf); err == nil {
+		t.Fatal("silent connection stayed open")
+	}
+	if !h.logged("i/o timeout") {
+		t.Fatal("no timeout log line for silent connection")
+	}
+
+	// Pooled GATE client stays usable across an idle pause longer than firstWait.
+	gc := NewGateClient(h.sock("dns.sock"))
+	if err := gc.Add("resolved_v4", v4s("1.1.1.1")); err != nil {
+		t.Fatal(err)
+	}
+	// Long-lived SNI relay stays open across an idle pause longer than firstWait.
+	sc, err := DialSNI(h.sock("dns.sock"), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sc.Close()
+	time.Sleep(120 * time.Millisecond)
+	if err := gc.Add("resolved_v4", v4s("8.8.8.8")); err != nil {
+		t.Fatalf("pooled GATE client after idle: %v", err)
+	}
+	fq.in <- nfq.Packet{ID: 42}
+	p, err := sc.Recv()
+	if err != nil || p.ID != 42 {
+		t.Fatalf("SNI relay after idle: %+v, %v", p, err)
+	}
+	if err := sc.Verdict(42, nfq.Accept, nil); err != nil {
+		t.Fatalf("SNI verdict after idle: %v", err)
+	}
+	fq.wait(t, 1)
 }

@@ -348,25 +348,28 @@ func (r *ScanPump) Read(p []byte) (int, error) {
 // records how many times each pair matched.
 type Scrubber struct {
 	ScanPump
-	pairs  [][2][]byte
-	keep   int
-	Counts []int
+	pairs   [][2][]byte
+	keep    int
+	maxLen  int
+	covered int
+	Counts  []int
 }
 
 // NewScrubber replaces pairs[i][0] with pairs[i][1] in a stream, in one
 // pass per read. It holds back maxLen-1 bytes, so it still catches an
 // occurrence split across reads.
 func NewScrubber(src io.Reader, pairs [][2][]byte) *Scrubber {
-	keep := 0
+	maxLen := 0
 	for _, p := range pairs {
-		if len(p[0]) > keep {
-			keep = len(p[0])
+		if len(p[0]) > maxLen {
+			maxLen = len(p[0])
 		}
 	}
-	if keep > 0 {
-		keep--
+	keep := 0
+	if maxLen > 0 {
+		keep = maxLen - 1
 	}
-	s := &Scrubber{pairs: pairs, keep: keep, Counts: make([]int, len(pairs))}
+	s := &Scrubber{pairs: pairs, keep: keep, maxLen: maxLen, Counts: make([]int, len(pairs))}
 	s.Src, s.Scan = src, s.scan
 	return s
 }
@@ -375,17 +378,18 @@ func (s *Scrubber) scan() {
 	if len(s.pairs) == 0 {
 		s.Out = append(s.Out[:0], s.Buf...)
 		s.Buf = s.Buf[:0]
+		s.covered = 0
 		return
 	}
 	safe := len(s.Buf)
 	if !s.EOF {
 		safe -= s.holdback(s.Buf)
-		if safe <= 0 {
+		if safe <= 0 && s.covered == 0 {
 			return
 		}
 	}
 	var pos int
-	s.Out, pos = replaceUpTo(s.Out[:0], s.Buf, safe, s.pairs, s.Counts)
+	s.Out, pos, s.covered = replaceUpTo(s.Out[:0], s.Buf, safe, s.covered, s.maxLen, s.pairs, s.Counts, s.EOF)
 	tail := copy(s.Buf, s.Buf[pos:])
 	s.Buf = s.Buf[:tail]
 }

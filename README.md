@@ -78,7 +78,7 @@ bundle there. Details: [docs/gateway_install.md](docs/gateway_install.md).
 ### Install from source
 
 You build and sign the bundle on your desktop. Then the Pi verifies it
-with your key. You need git, make, Go 1.27.3 (the `toolchain` line of
+with your key. You need git, make, Go 1.27.4 (the `toolchain` line of
 `go.mod`) and an SSH key.
 
 On the desktop, get the source and find the newest stable tag:

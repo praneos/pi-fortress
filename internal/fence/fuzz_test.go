@@ -3,6 +3,7 @@ package fence
 import (
 	"bufio"
 	"bytes"
+	"encoding/base64"
 	"errors"
 	"strconv"
 	"strings"
@@ -36,13 +37,21 @@ func FuzzForeignNeverLeaks(f *testing.F) {
 		live := lives[int(where)%len(lives)]
 		pos := int(where) % (len(body) + 1)
 		body = body[:pos] + live + body[pos:]
-		if where%5 == 0 {
+		field := "X-Fuzz"
+		switch where % 3 {
+		case 1:
+			field = "Authorization"
+			hdr = "Basic " + base64.StdEncoding.EncodeToString([]byte("u:"+live))
+		case 2:
+			field = "Cookie"
+		}
+		if where%5 == 0 && field != "Authorization" {
 			hdr += " " + live
 		}
 		if where%7 == 0 {
 			target += live
 		}
-		raw := fuzzPost(target, "example.com", "X-Fuzz", hdr, body, chunkedBody)
+		raw := fuzzPost(target, "example.com", field, hdr, body, chunkedBody)
 		req, err := httpwire.ReadRequest(bufio.NewReader(strings.NewReader(raw)))
 		if err != nil {
 			return
@@ -61,6 +70,9 @@ func FuzzForeignNeverLeaks(f *testing.F) {
 		for _, l := range lives {
 			if bytes.Contains(o, []byte(l)) {
 				t.Fatalf("live value leaked to a foreign host\nraw=%q\nout=%q", raw, o)
+			}
+			if bytes.Contains(o, []byte(base64.StdEncoding.EncodeToString([]byte("u:"+l)))) {
+				t.Fatalf("base64 Basic live value leaked to a foreign host\nraw=%q\nout=%q", raw, o)
 			}
 		}
 	})

@@ -3,6 +3,7 @@ package fence
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"strings"
 
 	"pi-fortress/internal/httpwire"
@@ -14,16 +15,22 @@ import (
 // enough.
 const jsonRounds = 4
 
-// isJSONBody says that the origin reads the body as JSON: a Content-Type
-// with a JSON media type, or bytes that parse as JSON.
-func isJSONBody(req *httpwire.Request, body []byte) bool {
+// hasJSONContentType reports whether any Content-Type field names a JSON
+// media type.
+func hasJSONContentType(req *httpwire.Request) bool {
 	for _, v := range req.Values("Content-Type") {
 		mt, _, _ := strings.Cut(v, ";")
 		if strings.Contains(strings.ToLower(mt), "json") {
 			return true
 		}
 	}
-	return json.Valid(body)
+	return false
+}
+
+// isJSONBody says that the origin reads the body as JSON: a Content-Type
+// with a JSON media type, or bytes that parse as JSON.
+func isJSONBody(req *httpwire.Request, body []byte) bool {
+	return hasJSONContentType(req) || json.Valid(body)
 }
 
 // noteJSONBody scans the JSON strings of a body after the unescape, because
@@ -49,28 +56,79 @@ func (s *scanner) noteJSONBody(req *httpwire.Request, body []byte, bud *scanBudg
 // or value, that holds an escape. A newline ends each string. A newline is
 // not a token byte, so no match can join two strings. Decoded text that
 // holds a backslash gets the same pass again, for at most rounds passes in
-// all. The decode uses the standard rules of encoding/json. A string that
-// does not decode is skipped: a JSON parser rejects it. The work is linear
-// in the body size for each round. Each decoded string takes its length
-// from bud before it goes into out. When bud refuses, jsonEscaped stops.
+// all. Valid JSON uses encoding/json token scanning; non-strict input falls
+// back to a linear raw scan that does not invert quote parity on stray
+// quotes. Each decoded string takes its length from bud before it goes into
+// out. When bud refuses, jsonEscaped stops.
 func jsonEscaped(b []byte, rounds int, out []byte, bud *scanBudget) []byte {
+	if json.Valid(b) {
+		return jsonEscapedTokens(b, rounds, out, bud)
+	}
+	return jsonEscapedRaw(b, rounds, out, bud)
+}
+
+func jsonEscapedTokens(b []byte, rounds int, out []byte, bud *scanBudget) []byte {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	for {
+		from := int(dec.InputOffset())
+		tok, err := dec.Token()
+		if err == io.EOF || err != nil {
+			return out
+		}
+		s, ok := tok.(string)
+		if !ok {
+			continue
+		}
+		end := int(dec.InputOffset())
+		if from < 0 || end > len(b) || from >= end || bytes.IndexByte(b[from:end], '\\') < 0 {
+			continue
+		}
+		if !bud.take(int64(len(s)) + 1) {
+			return out
+		}
+		out = append(append(out, s...), '\n')
+		if rounds > 1 && strings.IndexByte(s, '\\') >= 0 {
+			out = jsonEscaped([]byte(s), rounds-1, out, bud)
+			if bud.spent {
+				return out
+			}
+		}
+	}
+}
+
+func jsonEscapedRaw(b []byte, rounds int, out []byte, bud *scanBudget) []byte {
 	for i := 0; i < len(b); i++ {
 		if b[i] != '"' {
 			continue
 		}
 		esc := false
+		bad := false
 		j := i + 1
 		for ; j < len(b) && b[j] != '"'; j++ {
-			if b[j] == '\\' {
-				esc = true
-				j++
+			if b[j] < 0x20 {
+				bad = true
+				break
 			}
+			if b[j] == '\\' {
+				end, ok := validJSONEscape(b, j)
+				if !ok {
+					bad = true
+					break
+				}
+				esc = true
+				j = end
+			}
+		}
+		if bad {
+			i = j
+			continue
 		}
 		if j >= len(b) {
 			break
 		}
 		lit := b[i : j+1]
-		i = j
+		i = j - 1
 		var s string
 		if !esc || json.Unmarshal(lit, &s) != nil {
 			continue
@@ -81,7 +139,34 @@ func jsonEscaped(b []byte, rounds int, out []byte, bud *scanBudget) []byte {
 		out = append(append(out, s...), '\n')
 		if rounds > 1 && strings.IndexByte(s, '\\') >= 0 {
 			out = jsonEscaped([]byte(s), rounds-1, out, bud)
+			if bud.spent {
+				return out
+			}
 		}
 	}
 	return out
+}
+
+// validJSONEscape reports whether b[j:] starts with a legal JSON string
+// escape (RFC 8259) and returns the index of the last byte of that escape.
+func validJSONEscape(b []byte, j int) (int, bool) {
+	if j+1 >= len(b) {
+		return j, false
+	}
+	switch b[j+1] {
+	case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+		return j + 1, true
+	case 'u':
+		if j+5 >= len(b) {
+			return j, false
+		}
+		for k := j + 2; k <= j+5; k++ {
+			c := b[k]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+				return j, false
+			}
+		}
+		return j + 5, true
+	}
+	return j, false
 }

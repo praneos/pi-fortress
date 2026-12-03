@@ -18,7 +18,7 @@ import (
 func (c *Config) EgressEnv(e Elements) string {
 	house := ""
 	if c.HouseIF != "" {
-		house = c.houseEgressFP()
+		house = c.houseEgressFP(e)
 	}
 	fps := make([]string, 0, len(c.Segments))
 	for _, s := range c.Segments {
@@ -28,10 +28,10 @@ func (c *Config) EgressEnv(e Elements) string {
 }
 
 // houseEgressFP covers HOUSE_EGRESS, the HOUSE_ALLOW_* switches,
-// HOUSE_ALLOW_PORTS, the HOUSE_BLOCK_* switches and HOUSE_PRIVATE_DNS. An
-// unset key counts as its default. Thus a line that only writes the
-// default does not cut flows.
-func (c *Config) houseEgressFP() string {
+// HOUSE_ALLOW_PORTS, the HOUSE_BLOCK_* switches, HOUSE_PRIVATE_DNS and
+// the house address sets. An unset key counts as its default. Thus a line
+// that only writes the default does not cut flows.
+func (c *Config) houseEgressFP(e Elements) string {
 	return egressFP("house",
 		"egress="+orDefault(c.HouseEgress, "strict"),
 		"block_direct_ip="+orDefault(c.HouseBlockDirectIP, "on"),
@@ -42,7 +42,10 @@ func (c *Config) houseEgressFP() string {
 		"call_udp="+orDefault(c.HouseAllowCallUDP, "off"),
 		"whatsapp="+orDefault(c.HouseAllowWhatsApp, "on"),
 		"tcp="+c.HouseAllowTCP,
-		"udp="+c.HouseAllowUDP)
+		"udp="+c.HouseAllowUDP,
+		"direct_ip="+e.HouseDirectIP,
+		"private_dns_ips="+e.HousePrivateDNS,
+		"whatsapp_ips="+e.HouseWhatsApp)
 }
 
 // segEgressFP covers EGRESS, ALLOW_PORTS, BLOCK_DIRECT_IP, INSPECT and NTP
@@ -82,7 +85,9 @@ func orDefault(v, def string) string {
 // the first apply of that code ends the flows that had the permission.
 // v2: strict has no NTP. NTP goes to the gateway (ntpRedirect). An open
 // NTP flow to a server outside (ntpd keeps one source port) must end.
+// v3: houseEgressFP also covers house_direct_ip.allow, house_private_dns.ips
+// and house_whatsapp.ips.
 func egressFP(kind string, fields ...string) string {
-	sum := sha256.Sum256([]byte("egress-v2 " + kind + "\n" + strings.Join(fields, "\n") + "\n"))
+	sum := sha256.Sum256([]byte("egress-v3 " + kind + "\n" + strings.Join(fields, "\n") + "\n"))
 	return hex.EncodeToString(sum[:8])
 }

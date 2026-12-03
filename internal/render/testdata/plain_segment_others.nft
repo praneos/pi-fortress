@@ -200,7 +200,7 @@ table inet fortress {
     oifname "lo" accept
     meta skuid "pf-engine" counter drop
     meta skuid "pf-broker" ip daddr @reserved_v4 counter drop
-    meta skuid "pf-broker" tcp dport 443 accept
+    meta skuid "pf-broker" meta nfproto ipv4 tcp dport 443 accept
     meta skuid "pf-broker" counter drop
   }
 
@@ -210,12 +210,12 @@ table inet fortress {
     iifname "eth2" ct state new add @house_conn_v4 { ip saddr ct count over 1024 } jump house_connlimit
     iifname "eth2" ct state new ct count over 32768 jump house_connlimit
     iifname "eth2" ct state new meta l4proto tcp limit rate over 1000/second burst 5000 packets jump house_connlimit
-    iifname "eth2" meta mark and 0x00f00000 == 0x00200000 ct mark set ct mark and 0xff0fffff or 0x00200000 meta mark set meta mark and 0xff0fffff
-    iifname "eth2" meta mark and 0x00f00000 == 0x00300000 ct mark set ct mark and 0xff0fffff or 0x00300000 meta mark set meta mark and 0xff0fffff
-    iifname "eth2" ct mark and 0x00f00000 == 0x00300000 limit rate 10/second burst 20 packets log prefix "pi-fortress house-sni: " level info
-    iifname "eth2" ct mark and 0x00f00000 == 0x00300000 counter reject with tcp reset
-    iifname "eth2" ct mark and 0x00f00000 == 0x00100000 meter house_sni_queue { ip saddr limit rate over 100/second burst 300 packets } jump house_sni_flood
-    iifname "eth2" ct mark and 0x00f00000 == 0x00100000 counter queue num 1
+    iifname "eth2" oifname "wlan0" meta mark and 0x00f00000 == 0x00200000 ct mark set ct mark and 0xff0fffff or 0x00200000 meta mark set meta mark and 0xff0fffff
+    iifname "eth2" oifname "wlan0" meta mark and 0x00f00000 == 0x00300000 ct mark set ct mark and 0xff0fffff or 0x00300000 meta mark set meta mark and 0xff0fffff
+    iifname "eth2" oifname "wlan0" ct mark and 0x00f00000 == 0x00300000 limit rate 10/second burst 20 packets log prefix "pi-fortress house-sni: " level info
+    iifname "eth2" oifname "wlan0" ct mark and 0x00f00000 == 0x00300000 counter reject with tcp reset
+    iifname "eth2" oifname "wlan0" ct mark and 0x00f00000 == 0x00100000 meter house_sni_queue { ip saddr limit rate over 100/second burst 300 packets } jump house_sni_flood
+    iifname "eth2" oifname "wlan0" ct mark and 0x00f00000 == 0x00100000 counter queue num 1
     ct state established jump isolate_ct
     ct state established,related accept
     ct state invalid drop

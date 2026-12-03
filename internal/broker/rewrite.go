@@ -32,13 +32,18 @@ func scrubPairs(slots map[string]secrets.Slot) ([][2][]byte, []string) {
 func rewriteHeaders(resp *httpwire.Response, slots map[string]secrets.Slot) ([]string, error) {
 	pairs, keys := scrubPairs(slots)
 	var hit []string
+	lowerLive := make([][]byte, len(pairs))
+	for j, p := range pairs {
+		lowerLive[j] = bytes.ToLower(p[0])
+	}
 	for _, f := range resp.Fields {
 		name := []byte(f.Name)
 		for _, sp := range placeholder.FindPlaceholderSpans(name) {
 			hit = append(hit, secrets.EnvKey(placeholder.PlaceholderParts(name, sp)))
 		}
-		for j, p := range pairs {
-			if bytes.Contains(name, p[0]) {
+		lowerName := bytes.ToLower(name)
+		for j, p := range lowerLive {
+			if bytes.Contains(lowerName, p) {
 				hit = append(hit, keys[j])
 			}
 		}

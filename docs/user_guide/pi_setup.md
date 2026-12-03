@@ -456,7 +456,7 @@ The desk lock does the same check again two minutes after each boot. At that tim
 
 Pi Fortress has no binary releases yet. Release builds start at v1, when the project is stable. Until then, build `pf` from the latest stable tag on your desktop. Sign the bundle with your own SSH key. The Pi then accepts only bundles that your key signed.
 
-On the desktop, you need git, make, Go 1.27.3 (the `toolchain` line of `go.mod`) and an SSH key. Connect to the Pi with SSH over its uplink (for example Wi-Fi, set in Raspberry Pi Imager).
+On the desktop, you need git, make, Go 1.27.4 (the `toolchain` line of `go.mod`) and an SSH key. Connect to the Pi with SSH over its uplink (for example Wi-Fi, set in Raspberry Pi Imager).
 
 On the desktop, get the source and find the newest stable tag:
 ```

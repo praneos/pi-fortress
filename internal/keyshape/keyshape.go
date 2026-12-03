@@ -48,31 +48,54 @@ func Match(all *regexp.Regexp, heads []string, name string) string {
 	// at or before it.
 	first := 0
 	if heads != nil {
-		// Lowered for the prefilter only. The rules fold case themselves.
-		// The placeholder check folds case itself.
+		// Fold ASCII case only. The rules fold ASCII case only, and ASCII
+		// folding keeps every byte offset unchanged.
 		nodots := strings.ReplaceAll(name, ".", "")
-		flat := strings.ToLower(nodots)
+		flat := lowerASCII(nodots)
+		first = len(flat)
 		hit := false
 		for _, p := range heads {
-			if strings.Contains(flat, p) {
+			if !isASCII(p) {
+				first = 0
 				hit = true
 				break
+			}
+			if i := strings.Index(flat, p); i >= 0 {
+				hit = true
+				if i < first {
+					first = i
+				}
 			}
 		}
 		if !hit {
 			return ""
 		}
-		// A lower case of a different length moves the offsets.
-		if len(flat) == len(nodots) {
-			first = len(flat)
-			for _, p := range heads {
-				if i := strings.Index(flat, p); i >= 0 && i < first {
-					first = i
-				}
-			}
-		}
 	}
 	return runsMatch(strings.Split(strings.TrimSuffix(name, "."), "."), all, heads, first)
+}
+
+func lowerASCII(s string) string {
+	for i := 0; i < len(s); i++ {
+		if 'A' <= s[i] && s[i] <= 'Z' {
+			b := []byte(s)
+			for ; i < len(b); i++ {
+				if 'A' <= b[i] && b[i] <= 'Z' {
+					b[i] += 'a' - 'A'
+				}
+			}
+			return string(b)
+		}
+	}
+	return s
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
 
 // runsMatch returns the first rule that a run of labels matches. A run is

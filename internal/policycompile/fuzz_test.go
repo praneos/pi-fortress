@@ -31,6 +31,10 @@ func FuzzParseDomain(f *testing.F) {
 func FuzzParseIPv4(f *testing.F) {
 	f.Add("1.2.3.0/24")
 	f.Add("10.0.0.1")
+	f.Add("100.64.0.1")
+	f.Add("192.0.2.1")
+	f.Add("1.0.0.0/7")
+	f.Add("198.18.0.0/15")
 	f.Fuzz(func(t *testing.T, s string) {
 		out, ok := ParseIPv4(s)
 		if !ok {
@@ -50,8 +54,16 @@ func FuzzParseIPv4(f *testing.F) {
 			}
 			p = netip.PrefixFrom(a, 32)
 		}
-		if p.Addr().IsPrivate() || p.Addr().IsLoopback() || p.Addr().IsLinkLocalUnicast() || p.Addr().IsMulticast() {
-			t.Fatalf("reserved address accepted: %q -> %q", s, out)
+		if p.Bits() < 8 {
+			t.Fatalf("prefix narrower than /8 accepted: %q -> %q", s, out)
+		}
+		for _, r := range Reserved {
+			if r.Overlaps(p) {
+				t.Fatalf("reserved range %s overlaps accepted %q -> %q", r, s, out)
+			}
+		}
+		if again, ok := ParseIPv4(out); !ok || again != out {
+			t.Fatalf("output %q is not canonical (got %q, %v)", out, again, ok)
 		}
 	})
 }

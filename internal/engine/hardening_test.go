@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"io"
 	"log"
 	"net"
 	"net/netip"
@@ -193,5 +194,43 @@ func TestPanicInHandlerFreesSlot(t *testing.T) {
 	tc.Close()
 	if calls.Load() != 2 {
 		t.Fatalf("origdst calls=%d", calls.Load())
+	}
+}
+
+// A stalled broker socket must not hang the engine handler during the
+// preamble write. The write deadline fires, the client gets 502, and the
+// connection slot is released.
+func TestPreambleWriteDeadlineOnStalledBroker(t *testing.T) {
+	orig := netip.MustParseAddrPort("192.0.2.24:443")
+	addr, store, logs, stop := startEngineWith(t, "", orig, nil, func(e *Engine) {
+		e.MaxConns = 1
+		e.preambleTimeout = 100 * time.Millisecond
+		e.dialBroker = func() (net.Conn, error) {
+			c1, c2 := net.Pipe()
+			t.Cleanup(func() { c2.Close() })
+			return c1, nil
+		}
+	})
+	defer stop()
+
+	tc := clientTLS(t, addr, "example.com", store, nil)
+	_ = tc.SetReadDeadline(time.Now().Add(2 * time.Second))
+	body, err := io.ReadAll(tc)
+	tc.Close()
+	if err != nil {
+		t.Fatalf("read 502: %v", err)
+	}
+	if !strings.HasPrefix(string(body), "HTTP/1.1 502 Bad Gateway") || !strings.HasSuffix(string(body), "preamble\n") {
+		t.Fatalf("got %q, want 502 preamble", body)
+	}
+	waitLog(t, logs, "preamble sni=example.com")
+
+	// The single slot must now be free for a subsequent connection.
+	tc2 := clientTLS(t, addr, "example.com", store, nil)
+	_ = tc2.SetReadDeadline(time.Now().Add(2 * time.Second))
+	body2, err := io.ReadAll(tc2)
+	tc2.Close()
+	if err != nil || !strings.HasPrefix(string(body2), "HTTP/1.1 502 Bad Gateway") {
+		t.Fatalf("second conn after stalled preamble: err=%v body=%q", err, body2)
 	}
 }

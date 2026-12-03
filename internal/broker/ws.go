@@ -128,6 +128,17 @@ func headerToken(v, tok string) bool {
 	return false
 }
 
+// hasHeaderToken reports whether any header value in vals carries tok as a
+// comma-separated token.
+func hasHeaderToken(vals []string, tok string) bool {
+	for _, v := range vals {
+		if headerToken(v, tok) {
+			return true
+		}
+	}
+	return false
+}
+
 // isWebSocketUpgrade reports a complete RFC 6455 handshake. A request that
 // is less than that stays a 501. The fence forwards a protocol switch only
 // when it can parse the data after the switch. A handshake that carries a
@@ -136,16 +147,19 @@ func isWebSocketUpgrade(req *httpwire.Request) bool {
 	if req.Method != "GET" || req.Chunked || req.ContentLength > 0 {
 		return false
 	}
-	if len(req.Values("Upgrade")) != 1 || !strings.EqualFold(strings.TrimSpace(req.Get("Upgrade")), "websocket") {
+	upgrades := req.Values("Upgrade")
+	if len(upgrades) != 1 || !strings.EqualFold(strings.TrimSpace(upgrades[0]), "websocket") {
 		return false
 	}
-	if !headerToken(req.Get("Connection"), "upgrade") {
+	if !hasHeaderToken(req.Values("Connection"), "upgrade") {
 		return false
 	}
-	if strings.TrimSpace(req.Get("Sec-WebSocket-Key")) == "" {
+	keys := req.Values("Sec-WebSocket-Key")
+	if len(keys) != 1 || strings.TrimSpace(keys[0]) == "" {
 		return false
 	}
-	return strings.TrimSpace(req.Get("Sec-WebSocket-Version")) == "13"
+	vers := req.Values("Sec-WebSocket-Version")
+	return len(vers) == 1 && strings.TrimSpace(vers[0]) == "13"
 }
 
 type wsHeader struct {
@@ -268,14 +282,20 @@ func wsMask(p []byte, key [4]byte) {
 // byte.
 func (b *Broker) serveWS(client net.Conn, cbr *bufio.Reader, up *upstream, ubr *bufio.Reader, p *preamble.Preamble, req *httpwire.Request, resp *httpwire.Response, slots map[string]secrets.Slot, host string, cp *stripCap, substituted bool) error {
 	defer up.discard()
-	if resp.Get("Sec-WebSocket-Extensions") != "" {
-		// The broker removed the offer from the request, so an accept answers an
-		// extension that nobody offered. The scan cannot see into
-		// permessage-deflate frames. Nothing of this goes to the client.
-		_ = b.logStrip(cp, clientIP(p), host, "ws", "extension")
-		return ErrWSExtension
+	for _, v := range resp.Values("Sec-WebSocket-Extensions") {
+		if strings.TrimSpace(v) != "" {
+			// The broker removed the offer from the request, so an accept answers an
+			// extension that nobody offered. The scan cannot see into
+			// permessage-deflate frames. Nothing of this goes to the client.
+			_ = b.logStrip(cp, clientIP(p), host, "ws", "extension")
+			return ErrWSExtension
+		}
 	}
-	if !headerToken(resp.Get("Upgrade"), "websocket") {
+	upgrades := resp.Values("Upgrade")
+	if len(upgrades) != 1 || !strings.EqualFold(strings.TrimSpace(upgrades[0]), "websocket") {
+		return ErrWSProtocol
+	}
+	if !wsProtocolOK(req, resp) {
 		return ErrWSProtocol
 	}
 	// Send the 101 verbatim, minus a live credential that the origin reflected
@@ -306,6 +326,37 @@ func (b *Broker) serveWS(client net.Conn, cbr *bufio.Reader, up *upstream, ubr *
 		return err
 	}
 	return errWSDone
+}
+
+// wsProtocolOK reports whether the 101 response selects at most one
+// Sec-WebSocket-Protocol token, and only one offered by the request across
+// all Sec-WebSocket-Protocol fields (RFC 6455 4.2.2).
+func wsProtocolOK(req *httpwire.Request, resp *httpwire.Response) bool {
+	rvals := resp.Values("Sec-WebSocket-Protocol")
+	if len(rvals) == 0 {
+		return true
+	}
+	if len(rvals) != 1 {
+		return false
+	}
+	var got []string
+	for part := range strings.SplitSeq(rvals[0], ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			got = append(got, p)
+		}
+	}
+	if len(got) != 1 {
+		return false
+	}
+	want := got[0]
+	for _, v := range req.Values("Sec-WebSocket-Protocol") {
+		for part := range strings.SplitSeq(v, ",") {
+			if strings.TrimSpace(part) == want {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // relayWS runs both directions until one of them ends. Then it closes both
@@ -737,9 +788,11 @@ type originScrub struct {
 	buf   []byte
 	out   []byte
 	// opSent is true after the first frame of the current message has gone
-	// out. That frame carries the opcode.
+	// out. That frame carries the opcode. inMsg tracks RFC 6455 fragmentation
+	// state across frames of one data message.
 	msgOp  byte
 	opSent bool
+	inMsg  bool
 }
 
 func newOriginScrub(slots map[string]secrets.Slot) *originScrub {
@@ -789,6 +842,7 @@ func (o *originScrub) control(opcode byte, payload []byte) (out []byte, hit []st
 func (b *Broker) wsToClient(src *bufio.Reader, dst io.Writer, osc *originScrub, host, ip string, cp *stripCap, touch func(), torn *bool) (int64, error) {
 	const limit = maxOriginMessage
 	var msg, total int64
+	inMsg := false
 	tooBig := func(size int64) (int64, error) {
 		// At a frame boundary on the client leg: the broker read the header of this
 		// frame, but did not write it. This pump is the only writer to the client.
@@ -810,12 +864,24 @@ func (b *Broker) wsToClient(src *bufio.Reader, dst io.Writer, osc *originScrub, 
 			return total, ErrWSMask
 		}
 		if !h.control() {
+			if h.opcode == opContinuation {
+				if !inMsg {
+					return total, ErrWSFragment
+				}
+			} else {
+				if inMsg {
+					return total, ErrWSFragment
+				}
+			}
 			if msg+h.length > limit {
 				return tooBig(msg + h.length)
 			}
 			msg += h.length
 			if h.fin {
 				msg = 0
+				inMsg = false
+			} else {
+				inMsg = true
 			}
 		}
 		if osc != nil {
@@ -869,8 +935,15 @@ func (b *Broker) scrubToClient(src *bufio.Reader, dst io.Writer, osc *originScru
 		}
 		return emit(true, h.opcode, out)
 	}
-	if h.opcode != opContinuation {
-		osc.msgOp, osc.opSent = h.opcode, false
+	if h.opcode == opContinuation {
+		if !osc.inMsg {
+			return ErrWSFragment
+		}
+	} else {
+		if osc.inMsg {
+			return ErrWSFragment
+		}
+		osc.msgOp, osc.opSent, osc.inMsg = h.opcode, false, true
 	}
 	if osc.buf == nil {
 		osc.buf = make([]byte, wsReadStep)
@@ -894,6 +967,7 @@ func (b *Broker) scrubToClient(src *bufio.Reader, dst io.Writer, osc *originScru
 			}
 		}
 		if last {
+			osc.inMsg = false
 			for _, key := range osc.hits() {
 				_ = b.logStrip(cp, ip, host, "ws_origin", "secret:"+key)
 			}

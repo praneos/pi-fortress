@@ -75,74 +75,113 @@ func Contains(src, needle []byte) bool { return Index(src, needle) >= 0 }
 // occurrence wins, and at the same start the longest wins. The order of
 // pairs never decides. No byte of any occurrence survives. An occurrence
 // that starts inside a replacement and runs past its end is covered too
-// (see cover). counts[i], when non-nil, is incremented per replacement of
+// (see nextOverlap). counts[i], when non-nil, is incremented per replacement of
 // pair i.
 func ReplaceAll(dst, src []byte, pairs [][2][]byte, counts []int) []byte {
-	dst, pos := replaceUpTo(dst, src, len(src), pairs, counts)
+	maxLen := 0
+	for _, p := range pairs {
+		if len(p[0]) > maxLen {
+			maxLen = len(p[0])
+		}
+	}
+	dst, pos, _ := replaceUpTo(dst, src, len(src), 0, maxLen, pairs, counts, true)
 	return append(dst, src[pos:]...)
 }
 
-// replaceUpTo replaces occurrences that start before safe. It appends src
-// up to max(safe, end of last replacement). It returns how much of src it
-// consumed. The caller carries the rest, because an occurrence split
-// across two reads can still begin there. safe == len(src) means src is
-// all there is.
-func replaceUpTo(dst, src []byte, safe int, pairs [][2][]byte, counts []int) ([]byte, int) {
-	var stack [16]int
-	var next []int
-	if len(pairs) <= len(stack) {
-		next = stack[:len(pairs)]
-	} else {
-		next = make([]int, len(pairs))
-	}
-	for i, p := range pairs {
-		next[i] = -1
-		if len(p[0]) > 0 {
-			next[i] = Index(src, p[0])
+// replaceUpTo replaces occurrences that start before safe. Bytes in
+// src[:covered] were already covered by a replacement from an earlier read
+// and are kept only so an overlapping occurrence that starts inside them
+// and runs past covered can still be matched. It returns the updated dst,
+// how many leading bytes of src the caller can discard, and how many bytes
+// at the start of the kept tail are already covered (always < maxLen).
+// final means no more input follows src.
+func replaceUpTo(dst, src []byte, safe, covered, maxLen int, pairs [][2][]byte, counts []int, final bool) ([]byte, int, int) {
+	if maxLen == 0 {
+		if covered < safe {
+			dst = append(dst, src[covered:safe]...)
+			return dst, safe, 0
 		}
+		return dst, covered, 0
 	}
-	pos := 0
+	pos := covered
 	var heads *[256]bool // built on the first hit; most bodies have none
-	for {
-		best, bi := leftmost(next, pairs)
-		if best < 0 || best >= safe {
-			break
-		}
-		if heads == nil {
-			heads = headsOf(pairs)
-		}
-		end, ok := cover(src, best, best+len(pairs[bi][0]), pairs, heads, safe == len(src))
-		if !ok {
-			// An overlapping occurrence can run past the end of the data read so
-			// far. Stop before this one. The caller carries it into the next read,
-			// where cover can see all of it.
-			return append(dst, src[pos:best]...), best
-		}
-		dst = append(dst, src[pos:best]...)
-		dst = append(dst, pairs[bi][1]...)
-		if counts != nil {
-			counts[bi]++
-		}
-		pos = best + len(pairs[bi][0])
-		for pos < end {
-			i, e := overlapAt(src, best, pos, pairs, heads)
-			r := pairs[i][1]
-			if len(r) == len(pairs[i][0]) {
-				r = r[len(r)-(e-pos):]
+	if pos > 0 {
+		heads = headsOf(pairs)
+		for {
+			bi, be, pendingAt := nextOverlap(src, 0, pos, maxLen, pairs, heads, final)
+			if pendingAt >= 0 {
+				return dst, pendingAt, pos - pendingAt
+			}
+			if bi < 0 {
+				break
+			}
+			r := pairs[bi][1]
+			if len(r) == len(pairs[bi][0]) {
+				r = r[len(r)-(be-pos):]
 			}
 			dst = append(dst, r...)
 			if counts != nil {
-				counts[i]++
+				counts[bi]++
 			}
-			pos = e
+			pos = be
 		}
-		advance(next, src, pos, pairs)
+	}
+	if pos < safe {
+		var stack [16]int
+		var next []int
+		if len(pairs) <= len(stack) {
+			next = stack[:len(pairs)]
+		} else {
+			next = make([]int, len(pairs))
+		}
+		for i, p := range pairs {
+			next[i] = -1
+			if len(p[0]) > 0 {
+				if j := Index(src[pos:], p[0]); j >= 0 {
+					next[i] = pos + j
+				}
+			}
+		}
+		for {
+			best, bi := leftmost(next, pairs)
+			if best < 0 || best >= safe {
+				break
+			}
+			if heads == nil {
+				heads = headsOf(pairs)
+			}
+			dst = append(dst, src[pos:best]...)
+			dst = append(dst, pairs[bi][1]...)
+			if counts != nil {
+				counts[bi]++
+			}
+			pos = best + len(pairs[bi][0])
+			for {
+				oi, oe, pendingAt := nextOverlap(src, best+1, pos, maxLen, pairs, heads, final)
+				if pendingAt >= 0 {
+					return dst, pendingAt, pos - pendingAt
+				}
+				if oi < 0 {
+					break
+				}
+				r := pairs[oi][1]
+				if len(r) == len(pairs[oi][0]) {
+					r = r[len(r)-(oe-pos):]
+				}
+				dst = append(dst, r...)
+				if counts != nil {
+					counts[oi]++
+				}
+				pos = oe
+			}
+			advance(next, src, pos, pairs)
+		}
 	}
 	if pos < safe {
 		dst = append(dst, src[pos:safe]...)
 		pos = safe
 	}
-	return dst, pos
+	return dst, pos, 0
 }
 
 // leftmost is the next occurrence in next: the lowest start, and at the
@@ -170,53 +209,45 @@ func advance(next []int, src []byte, pos int, pairs [][2][]byte) {
 	}
 }
 
-// cover is where the region replaced from start must end: past end, for
-// as long as an occurrence starts inside it and runs beyond it. Without
-// this, if the head of a live value is inside a different replacement,
-// its tail would go out as is. ok is false when an occurrence might run
-// past len(src) and more input may follow (!final).
-func cover(src []byte, start, end int, pairs [][2][]byte, heads *[256]bool, final bool) (int, bool) {
-	for pos := end; ; {
-		for s := start + 1; s < pos; s++ {
-			if !heads[src[s]] {
-				continue
-			}
-			for _, p := range pairs {
-				if len(p[0]) == 0 || s+len(p[0]) <= pos {
-					continue
-				}
-				if !final && s+len(p[0]) > len(src) && bytes.HasPrefix(p[0], src[s:]) {
-					return 0, false
-				}
-			}
-		}
-		_, e := overlapAt(src, start, pos, pairs, heads)
-		if e <= pos {
-			return pos, true
-		}
-		pos = e
+// nextOverlap finds, from the left, the first occurrence that starts in
+// [max(minStart, pos-maxLen+1), pos) and ends past pos, taking the longest
+// pattern at that start. When !final and a pattern starting at s could run
+// past len(src), it returns pendingAt = s so the caller can carry only
+// src[s:] into the next read while emitting everything already covered.
+func nextOverlap(src []byte, minStart, pos, maxLen int, pairs [][2][]byte, heads *[256]bool, final bool) (bi, be, pendingAt int) {
+	s := minStart
+	if lo := pos - maxLen + 1; lo > s {
+		s = lo
 	}
-}
-
-// overlapAt finds, from the left, the first occurrence that starts in
-// (start, pos) and ends past pos, the longest at that start. e <= pos
-// when there is none.
-func overlapAt(src []byte, start, pos int, pairs [][2][]byte, heads *[256]bool) (int, int) {
-	for s := start + 1; s < pos; s++ {
+	for ; s < pos; s++ {
 		if !heads[src[s]] {
 			continue
 		}
-		bi, be := -1, pos
+		bi, be = -1, pos
 		for i, p := range pairs {
-			if e := s + len(p[0]); len(p[0]) > 0 && e > be && bytes.HasPrefix(src[s:], p[0]) {
+			n := len(p[0])
+			if n == 0 {
+				continue
+			}
+			e := s + n
+			if e <= pos {
+				continue
+			}
+			if e > len(src) {
+				if !final && bytes.HasPrefix(p[0], src[s:]) {
+					return -1, pos, s
+				}
+				continue
+			}
+			if e > be && bytes.HasPrefix(src[s:], p[0]) {
 				bi, be = i, e
 			}
 		}
 		if bi >= 0 {
-			return bi, be
+			return bi, be, -1
 		}
 	}
-	return -1, pos
+	return -1, pos, -1
 }
 
 // headsOf is the set of bytes that live values start with. An occurrence

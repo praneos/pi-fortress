@@ -47,6 +47,16 @@ func TestCmdTextGolden(t *testing.T) {
 	if err := n.Refresh("resolved_v4", nil); err != nil || len(got) != 0 {
 		t.Fatalf("an empty refresh ran nft %q (%v)", got, err)
 	}
+	// Duplicate IPv4 addresses are emitted once, in first-seen order.
+	got = nil
+	dupIn := addrs("93.184.216.34", "1.1.1.1", "93.184.216.34", "8.8.8.8", "1.1.1.1")
+	if err := n.Refresh("resolved_v4", dupIn); err != nil {
+		t.Fatal(err)
+	}
+	dupEl := "element inet fortress resolved_v4 { 93.184.216.34, 1.1.1.1, 8.8.8.8 }"
+	if wantDup := "add " + dupEl + "; delete " + dupEl + "; add " + dupEl; len(got) != 1 || got[0] != wantDup {
+		t.Fatalf("duplicate Refresh nft text:\n%q\nwant:\n%q", got, wantDup)
+	}
 	// The error of the runner is the error of the write.
 	boom := errors.New("boom")
 	n.Run = func(string) error { return boom }
@@ -113,6 +123,10 @@ func TestPublic(t *testing.T) {
 	// A mapped public address comes back as plain IPv4.
 	if got := Public(addrs("::ffff:8.8.4.4")); len(got) != 1 || !got[0].Is4() {
 		t.Fatalf("Public of a mapped address = %v", got)
+	}
+	// Invalid zero-value addresses are dropped.
+	if got := Public([]netip.Addr{{}, netip.MustParseAddr("1.1.1.1"), {}}); len(got) != 1 || got[0] != netip.MustParseAddr("1.1.1.1") {
+		t.Fatalf("Public with invalid addresses = %v", got)
 	}
 }
 

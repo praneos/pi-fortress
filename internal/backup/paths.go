@@ -112,6 +112,10 @@ var EtcFiles = []string{
 
 const SegmentsDir = "segments.d"
 
+// segEnvName is a segment definition file under segments.d, held to the
+// same segment-name pattern of render as segAllowName and segHostsName.
+var segEnvName = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,15}\.env$`)
+
 // segAllowName is the paranoid allowlist of a plain segment, as it is
 // beside segments.d (render.SegmentAllowPath): allow.<segment>.domains. The
 // segment part is held to the segment-name pattern of render, so an

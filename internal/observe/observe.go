@@ -532,11 +532,18 @@ func (o *Observer) withStateLock(fn func() error) error {
 	if err := os.MkdirAll(filepath.Dir(o.StatePath), 0755); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(o.StatePath+".lock", os.O_CREATE|os.O_RDWR, 0640)
+	lockPath := o.StatePath + ".lock"
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0640)
 	if err != nil {
+		if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENXIO) {
+			return fmt.Errorf("observe: state lock %s: %w", lockPath, err)
+		}
 		return fn()
 	}
 	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return fmt.Errorf("observe: state lock %s is not a regular file", lockPath)
+	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
 		return fn()
 	}
@@ -575,20 +582,22 @@ func (o *Observer) save(st *State) error {
 		_ = f.Close()
 		return err
 	}
-	if err := f.Close(); err != nil {
-		return err
-	}
 	// The state names each client and what it queried: 0640 for any umask,
 	// and the group of the file that it replaces. Thus pf observe once from
 	// a root shell keeps the group pf-fortress, and the daemon (pf-observe)
-	// can still read it.
-	if err := os.Chmod(tmp, 0640); err != nil {
+	// can still read it. Apply chmod and chown to the open descriptor before
+	// close so a swap of the temp path cannot redirect them.
+	if err := f.Chmod(0640); err != nil {
+		_ = f.Close()
 		return err
 	}
-	if st, err := os.Stat(o.StatePath); err == nil {
+	if st, err := os.Lstat(o.StatePath); err == nil && st.Mode().IsRegular() {
 		if sys, ok := st.Sys().(*syscall.Stat_t); ok && sys.Gid != uint32(os.Getegid()) {
-			_ = os.Chown(tmp, -1, int(sys.Gid))
+			_ = f.Chown(-1, int(sys.Gid))
 		}
+	}
+	if err := f.Close(); err != nil {
+		return err
 	}
 	if err := os.Rename(tmp, o.StatePath); err != nil {
 		return err
@@ -599,7 +608,7 @@ func (o *Observer) save(st *State) error {
 	// -- most usefully, a pf observe reset. The daemon must notice it, and
 	// must not overwrite it from the ledger that it cached before the
 	// operator asked for a clean slate.
-	if fi, err := os.Stat(o.StatePath); err == nil {
+	if fi, err := os.Lstat(o.StatePath); err == nil {
 		o.savedID = idOf(fi)
 	}
 	return nil
@@ -763,18 +772,18 @@ func (o *Observer) leaseNames() (names, macs map[string]string) {
 				continue
 			}
 			if l.Hostname != "" {
-				names[l.IP] = l.Hostname
+				names[l.IP] = cleanName(l.Hostname)
 			}
-			macs[l.IP] = l.MAC
+			macs[l.IP] = cleanName(l.MAC)
 		}
 	}
 	if raw, err := os.ReadFile(o.HouseHosts); err == nil {
 		for _, r := range leases.ParseReservations(strings.Split(string(raw), "\n")) {
 			if r.Name != "" {
-				names[r.IP] = r.Name
+				names[r.IP] = printable(r.Name)
 			}
 			if r.MAC != "" {
-				macs[r.IP] = r.MAC
+				macs[r.IP] = cleanName(r.MAC)
 			}
 		}
 	}
@@ -2228,7 +2237,7 @@ func showEvents(w io.Writer, heading string, evs []Event) {
 		if e.N > 1 {
 			times = fmt.Sprintf(" ×%d", e.N)
 		}
-		fmt.Fprintf(w, "  %-22s %-5s %-15s %-40s %s %s%s\n", e.T.Format(base.ISO), e.Segment, e.Src, e.Dst, e.Threat, e.Detail, times)
+		fmt.Fprintf(w, "  %-22s %-5s %-15s %-40s %s %s%s\n", e.T.Format(base.ISO), printable(e.Segment), printable(e.Src), printable(e.Dst), printable(string(e.Threat)), printable(e.Detail), times)
 	}
 }
 
@@ -2252,7 +2261,7 @@ func (o *Observer) Show(st *State) {
 	}
 	sort.Slice(flows, func(i, j int) bool { return flows[i].rec.FirstSeen < flows[j].rec.FirstSeen })
 	w := o.out()
-	fmt.Fprintf(w, "observe started %s\n", st.Started)
+	fmt.Fprintf(w, "observe started %s\n", printable(st.Started))
 	fmt.Fprintf(w, "DNS first-seen (%d)\n", len(dns))
 	if len(dns) == 0 {
 		fmt.Fprintln(w, "  (none yet)")
@@ -2266,7 +2275,7 @@ func (o *Observer) Show(st *State) {
 		if row.rec.Sinkholed {
 			flag = " sinkhole"
 		}
-		fmt.Fprintf(w, "  %-22s %-40s n=%d%s\n", row.rec.FirstSeen, row.name, row.rec.Count, flag)
+		fmt.Fprintf(w, "  %-22s %-40s n=%d%s\n", printable(row.rec.FirstSeen), printable(row.name), row.rec.Count, flag)
 	}
 	fmt.Fprintf(w, "FLOWS first-seen (%d)\n", len(flows))
 	if len(flows) == 0 {
@@ -2277,7 +2286,7 @@ func (o *Observer) Show(st *State) {
 		start = len(flows) - 40
 	}
 	for _, row := range flows[start:] {
-		fmt.Fprintf(w, "  %-22s %-28s bytes=%d\n", row.rec.FirstSeen, row.key, row.rec.Bytes)
+		fmt.Fprintf(w, "  %-22s %-28s bytes=%d\n", printable(row.rec.FirstSeen), printable(row.key), row.rec.Bytes)
 	}
 	if len(st.Dests) > 0 {
 		showDests(w, st)
@@ -2295,7 +2304,7 @@ func (o *Observer) Show(st *State) {
 		clients = clients[:40]
 	}
 	for _, c := range clients {
-		fmt.Fprintf(w, "  %-22s %-5s %-15s %-17s %-20s q=%d f=%d b=%d\n", c.LastSeen, c.Segment, c.IP, c.MAC, c.Name, c.Queries, c.Flows, c.Blocked)
+		fmt.Fprintf(w, "  %-22s %-5s %-15s %-17s %-20s q=%d f=%d b=%d\n", printable(c.LastSeen), printable(c.Segment), printable(c.IP), printable(c.MAC), printable(c.Name), c.Queries, c.Flows, c.Blocked)
 	}
 	// The ring holds both, and the two headings have different meanings:
 	// under BLOCKED, the Pi stopped something. Under ALERTS, it only saw
@@ -2319,7 +2328,7 @@ func (o *Observer) Show(st *State) {
 	fmt.Fprintln(w, "SERIES 7d (local days)")
 	for _, seg := range segs {
 		for _, d := range days[seg] {
-			fmt.Fprintf(w, "  %-5s %-5s q=%d f=%d b=%d\n", d.Day, seg, d.Queries, d.Flows, d.Blocked)
+			fmt.Fprintf(w, "  %-5s %-5s q=%d f=%d b=%d\n", printable(d.Day), printable(seg), d.Queries, d.Flows, d.Blocked)
 		}
 	}
 }

@@ -273,3 +273,70 @@ func TestGzipRequestHeaderFieldsScanned(t *testing.T) {
 		}
 	})
 }
+
+// Trailing bytes after a zlib stream stay unread by compress/zlib, while the
+// fence forwards the raw body unchanged. inflate must refuse any such tail.
+func TestDeflateTrailingBytesRefused(t *testing.T) {
+	plain := []byte(`{"note":"clean"}`)
+	clean := zlibBytes(t, plain)
+	t.Run("clean deflate forwards unchanged", func(t *testing.T) {
+		raw := encodedPost("example.com", "deflate", clean)
+		req := parseReq(t, raw)
+		if _, err := Decide(Ctx{SNI: "example.com", TokenRE: mustRE(t)}, req, loadPol(t), labSlots()); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for name, tail := range map[string]string{
+		"one byte":   "x",
+		"live token": "ghp_" + strings.Repeat("A", 36),
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := append(bytes.Clone(clean), tail...)
+			raw := encodedPost("example.com", "deflate", body)
+			req := parseReq(t, raw)
+			_, err := Decide(Ctx{SNI: "example.com", TokenRE: mustRE(t)}, req, loadPol(t), labSlots())
+			rs := refusalsOf(t, err)
+			if len(rs) != 1 || rs[0].Cause != CauseEncodedBody || rs[0].Where != "body" {
+				t.Fatalf("%+v", rs)
+			}
+		})
+	}
+}
+
+// An OAuth refresh body must arrive unencoded, and a live refresh token
+// hidden behind JSON escapes must be refused rather than kept.
+func TestRefreshPathEncodedAndEscapedORTRefused(t *testing.T) {
+	ort := "sk-ant-ort01-" + strings.Repeat("R", 64)
+	slots := labSlots()
+	slots["b0b1b2b3b4b5b6b7_CLAUDE_ORT"] = slots["b0b1b2b3b4b5b6b7_CLAUDE_OAT"]
+	sl := slots["b0b1b2b3b4b5b6b7_CLAUDE_ORT"]
+	sl.Kind = "CLAUDE_ORT"
+	sl.Dummy = "pf_b0b1b2b3b4b5b6b7_CLAUDE_ORT"
+	sl.Live = ort
+	slots["b0b1b2b3b4b5b6b7_CLAUDE_ORT"] = sl
+
+	t.Run("gzip refresh body refused", func(t *testing.T) {
+		body := gzipBytes(t, []byte(`{"grant_type":"refresh_token","refresh_token":"`+ort+`"}`))
+		raw := "POST /v1/oauth/token HTTP/1.1\r\nHost: platform.claude.com\r\n" +
+			"Content-Type: application/json\r\nContent-Encoding: gzip\r\n" +
+			"Content-Length: " + strconv.Itoa(len(body)) + "\r\n\r\n" + string(body)
+		req := parseReq(t, raw)
+		_, err := Decide(Ctx{SNI: "platform.claude.com", TokenRE: mustRE(t)}, req, loadPol(t), slots)
+		rs := refusalsOf(t, err)
+		if len(rs) != 1 || rs[0].Cause != CauseEncodedBody || rs[0].Where != "body" {
+			t.Fatalf("%+v", rs)
+		}
+	})
+	t.Run("json escaped live refresh token refused", func(t *testing.T) {
+		body := []byte(`{"grant_type":"refresh_token","refresh_token":"\u0073` + ort[1:] + `"}`)
+		raw := "POST /v1/oauth/token HTTP/1.1\r\nHost: platform.claude.com\r\n" +
+			"Content-Type: application/json\r\n" +
+			"Content-Length: " + strconv.Itoa(len(body)) + "\r\n\r\n" + string(body)
+		req := parseReq(t, raw)
+		_, err := Decide(Ctx{SNI: "platform.claude.com", TokenRE: mustRE(t)}, req, loadPol(t), slots)
+		rs := refusalsOf(t, err)
+		if len(rs) != 1 || rs[0].Cause != CauseEncodedBodyToken || rs[0].Kind != "CLAUDE_ORT" {
+			t.Fatalf("%+v", rs)
+		}
+	})
+}

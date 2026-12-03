@@ -569,6 +569,39 @@ func TestSNISlash24BeforeECHRanges(t *testing.T) {
 	if m, _ := c.judge(ctx, key("151.101.1.77"), tlssni.Hello{ServerName: "nothing.example", ECH: true}); m != sniBad {
 		t.Fatal("ECH with an outer name that has no answer accepted outside the ECH ranges")
 	}
+	// An unrelated domain whose answers are outside the ECH ranges cannot
+	// reach the ECH ranges by setting the ECH extension.
+	if m, _ := c.judge(ctx, key("104.21.3.4"), grease); m != sniBad {
+		t.Fatal("ECH with an outer name outside the ECH ranges accepted into the ECH ranges")
+	}
+}
+
+// Non-public answers are dropped before exact, /24 and ECH checks.
+func TestSNIIgnoresNonPublicResolvedAddresses(t *testing.T) {
+	r := &fakeResolve{
+		ans: map[string][]netip.Addr{
+			"priv.example":  {netip.MustParseAddr("10.0.0.1"), netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("100.64.0.5")},
+			"mixed.example": {netip.MustParseAddr("10.0.0.1"), netip.MustParseAddr("151.101.1.10")},
+		},
+	}
+	c, _ := newTestCheck(t, r)
+	ctx := context.Background()
+	key := func(dst string) sniFlowKey {
+		return sniFlowKey{netip.MustParseAddrPort("10.78.0.160:1"), netip.AddrPortFrom(netip.MustParseAddr(dst), 443)}
+	}
+	for _, dst := range []string{"10.0.0.1", "10.0.0.99", "104.21.3.4"} {
+		for _, ech := range []bool{false, true} {
+			if m, _ := c.judge(ctx, key(dst), tlssni.Hello{ServerName: "priv.example", ECH: ech}); m != sniBad {
+				t.Errorf("priv.example to %s (ECH %v) accepted", dst, ech)
+			}
+		}
+	}
+	if m, _ := c.judge(ctx, key("10.0.0.99"), tlssni.Hello{ServerName: "mixed.example"}); m != sniBad {
+		t.Fatal("mixed.example matched the /24 of a private answer")
+	}
+	if m, why := c.judge(ctx, key("151.101.1.77"), tlssni.Hello{ServerName: "mixed.example"}); m != sniOK {
+		t.Fatalf("mixed.example public /24 refused: %s", why)
+	}
 }
 
 // A name with no address (NXDOMAIN, an empty answer, a SERVFAIL reply:

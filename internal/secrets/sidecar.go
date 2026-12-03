@@ -1,17 +1,19 @@
 package secrets
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // readSidecar reads a "<slot> <unix-ts>" sidecar and stamps the inode
 // that it read, from the descriptor. A missing file is an empty map.
 func readSidecar(path string, parse func(string) map[string]int64) (map[string]int64, stamp, error) {
-	f, err := os.Open(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return map[string]int64{}, stamp{}, nil
@@ -19,11 +21,18 @@ func readSidecar(path string, parse func(string) map[string]int64) (map[string]i
 		return nil, stamp{}, err
 	}
 	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, stamp{}, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, stamp{}, fmt.Errorf("secrets: %s is not a regular file", path)
+	}
 	raw, err := io.ReadAll(f)
 	if err != nil {
 		return nil, stamp{}, err
 	}
-	return parse(string(raw)), fdStamp(f), nil
+	return parse(string(raw)), stampOf(fi), nil
 }
 
 func (s *Store) writeSidecar(path string, m map[string]int64) error {

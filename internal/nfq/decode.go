@@ -46,12 +46,14 @@ func parsePacket(body []byte) (Packet, error) {
 		return Packet{}, err
 	}
 	var p Packet
-	if hdr, ok := attrs[attrPacketHdr]; ok {
-		if len(hdr) < 4 {
-			return Packet{}, fmt.Errorf("nfq: truncated NFQA_PACKET_HDR (%d bytes)", len(hdr))
-		}
-		p.ID = binary.BigEndian.Uint32(hdr[0:4])
+	hdr, ok := attrs[attrPacketHdr]
+	if !ok {
+		return Packet{}, fmt.Errorf("nfq: missing NFQA_PACKET_HDR")
 	}
+	if len(hdr) < 4 {
+		return Packet{}, fmt.Errorf("nfq: truncated NFQA_PACKET_HDR (%d bytes)", len(hdr))
+	}
+	p.ID = binary.BigEndian.Uint32(hdr[0:4])
 	if m, ok := attrs[attrMark]; ok {
 		if len(m) < 4 {
 			return Packet{}, fmt.Errorf("nfq: truncated NFQA_MARK (%d bytes)", len(m))
@@ -84,6 +86,43 @@ func parseMessages(buf []byte) ([]Packet, error) {
 func parseRecv(buf []byte) (pkts []Packet, nlErrs []error, err error) {
 	pkts, err = walkMessages(buf, func(e error) { nlErrs = append(nlErrs, e) })
 	return pkts, nlErrs, err
+}
+
+// parseConfigAck walks the netlink messages in buf looking for an NLMSG_ERROR
+// matching seq. It ignores other message types and acks for other sequence
+// numbers. It returns found=true and nil error on a zero-errno ack for seq, or
+// found=true and an error wrapping syscall.Errno on a nonzero-errno error for
+// seq. A malformed message returns an error.
+func parseConfigAck(buf []byte, seq uint32) (bool, error) {
+	for len(buf) > 0 {
+		if len(buf) < nlmsgHdrLen {
+			return false, fmt.Errorf("nfq: truncated nlmsghdr (%d bytes)", len(buf))
+		}
+		msgLen := binary.NativeEndian.Uint32(buf[0:4])
+		msgType := binary.NativeEndian.Uint16(buf[4:6])
+		msgSeq := binary.NativeEndian.Uint32(buf[8:12])
+		if msgLen < nlmsgHdrLen || int(msgLen) > len(buf) {
+			return false, fmt.Errorf("nfq: truncated netlink message: len %d, %d bytes left", msgLen, len(buf))
+		}
+		body := buf[nlmsgHdrLen:msgLen]
+		if msgType == syscall.NLMSG_ERROR {
+			if len(body) < 4 {
+				return false, fmt.Errorf("nfq: truncated NLMSG_ERROR")
+			}
+			if msgSeq == seq {
+				if errno := int32(binary.NativeEndian.Uint32(body[0:4])); errno != 0 {
+					return true, fmt.Errorf("nfq: netlink: %w", syscall.Errno(-errno))
+				}
+				return true, nil
+			}
+		}
+		adv := nlaAlign(int(msgLen))
+		if adv > len(buf) {
+			adv = len(buf)
+		}
+		buf = buf[adv:]
+	}
+	return false, nil
 }
 
 // walkMessages is the walk that the two functions share. If skip is nil,

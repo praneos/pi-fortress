@@ -314,3 +314,102 @@ func mustRead(t *testing.T, path string) []byte {
 	}
 	return b
 }
+
+func assertNoControlBytes(t *testing.T, s string) {
+	t.Helper()
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if (b < 0x20 && b != '\n') || b == 0x7f || (b >= 0x80 && b <= 0x9f) {
+			t.Fatalf("control byte 0x%02x at offset %d in %q", b, i, s)
+		}
+	}
+	for _, r := range s {
+		if (r < 0x20 && r != '\n') || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			t.Fatalf("control rune U+%04X in %q", r, s)
+		}
+	}
+}
+
+func TestShowSanitizesLeaseAndStateControlBytes(t *testing.T) {
+	dir := t.TempDir()
+	houseLog := filepath.Join(dir, "dns-house.jsonl")
+	if err := os.WriteFile(houseLog, []byte(rows(resolved("10.78.0.20", "example.com", "93.184.216.34"))), 0644); err != nil {
+		t.Fatal(err)
+	}
+	netEnv := filepath.Join(dir, "net.env")
+	if err := os.WriteFile(netEnv, []byte("AGENT_NET=10.77.0.0/24\nPI_IP=10.77.0.1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	houseEnv := filepath.Join(dir, "house.env")
+	if err := os.WriteFile(houseEnv, []byte("HOUSE_IF=eth1\nHOUSE_NET=10.78.0.0/24\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	leaseFile := filepath.Join(dir, "house.leases")
+	leaseLine := "1893456000 aa:bb:\x1b[31m\x7f\x9b 10.78.0.20 phone\x1b]0;title\x07\x7f\x9b2J\u009b31m *\n"
+	if err := os.WriteFile(leaseFile, []byte(leaseLine), 0644); err != nil {
+		t.Fatal(err)
+	}
+	o := &Observer{
+		StatePath:       filepath.Join(dir, "observe.json"),
+		JSONLPath:       filepath.Join(dir, "observe.jsonl"),
+		DNSLog:          filepath.Join(dir, "missing.log"),
+		OffsetPath:      filepath.Join(dir, "dns.offset"),
+		CTPath:          filepath.Join(dir, "missing-ct"),
+		ARPPath:         filepath.Join(dir, "missing-arp"),
+		NetEnvPath:      []string{netEnv},
+		HouseEnvPath:    []string{houseEnv},
+		HouseDNSLog:     houseLog,
+		HouseOffsetPath: filepath.Join(dir, "dns-house.offset"),
+		HouseLeases:     leaseFile,
+		HouseHosts:      filepath.Join(dir, "missing-hosts"),
+		Now:             func() time.Time { return time.Date(2026, 9, 6, 1, 2, 3, 0, time.UTC) },
+	}
+	st := o.Snapshot()
+	cl := st.Clients["house/10.78.0.20"]
+	if cl == nil {
+		t.Fatalf("missing house client: %+v", st.Clients)
+	}
+	assertNoControlBytes(t, cl.Name)
+	assertNoControlBytes(t, cl.MAC)
+	if !strings.HasPrefix(cl.Name, "phone?") || !strings.HasPrefix(cl.MAC, "aa:bb:?") {
+		t.Fatalf("unexpected sanitized client fields: name=%q mac=%q", cl.Name, cl.MAC)
+	}
+
+	var out strings.Builder
+	o.Stdout = &out
+	o.Show(st)
+	assertNoControlBytes(t, out.String())
+
+	// Also sanitize pre-existing state passed directly to Show.
+	rawState := &State{
+		Started: "2026-01-01\x1b[2J",
+		DNS:     map[string]*DNSRec{"a\x1b[31mb": {FirstSeen: "2026-01-01\x07", Count: 1}},
+		Flows:   map[string]*FlowRec{"10.77.0.10>1.2.3.4\x7f:443/tcp": {FirstSeen: "2026-01-01\x9b", Bytes: 1}},
+		Dests: map[string]map[string]*DestRec{
+			"house": {
+				"1.2.3.4:443/tcp": {FirstSeen: "2026-01-01", Src: "10.78.0.20", Dst: "1.2.3.4", Name: "bad\u009bname", Dport: 443, Proto: "tcp"},
+			},
+		},
+		Clients: map[string]*Client{
+			"house/10.78.0.21": {
+				Segment:  "house\x1b",
+				IP:       "10.78.0.21\x07",
+				MAC:      "aa:bb:\x1b[0m\x7f\x9b",
+				Name:     "dev\x1b]2;x\x07\x7f\u009b",
+				LastSeen: "2026-01-01\x00",
+				Queries:  1,
+			},
+		},
+		Events: []Event{{
+			T:       time.Date(2026, 9, 6, 1, 2, 3, 0, time.UTC),
+			Segment: "house",
+			Src:     "10.78.0.21",
+			Dst:     "bad\x1b[31m",
+			Threat:  "dns_blocked\x1b",
+			Detail:  "detail\x7f\x9b\u009b",
+		}},
+	}
+	out.Reset()
+	o.Show(rawState)
+	assertNoControlBytes(t, out.String())
+}

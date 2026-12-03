@@ -65,6 +65,25 @@ func TestEgressFPHouse(t *testing.T) {
 	if h, _ := egressFPs(t, "WG_IF=wg0\nHOUSE_ADMIN_IP=10.78.0.20\n", "", labElements); h != h0 {
 		t.Error("HOUSE_ADMIN_IP changed the house fingerprint")
 	}
+	// Each house address set changes only the house fingerprint.
+	for _, tc := range []struct {
+		name string
+		edit func(*Elements)
+	}{
+		{"house_direct_ip", func(e *Elements) { e.HouseDirectIP = "elements = { 192.0.2.10 }" }},
+		{"house_private_dns", func(e *Elements) { e.HousePrivateDNS = "elements = { 192.0.2.11 }" }},
+		{"house_whatsapp", func(e *Elements) { e.HouseWhatsApp = "elements = { 192.0.2.12 }" }},
+	} {
+		e := labElements
+		tc.edit(&e)
+		h, s := egressFPs(t, "WG_IF=wg0\n", "", e)
+		if h == h0 {
+			t.Errorf("%s did not change the house fingerprint", tc.name)
+		}
+		if strings.Join(s, " ") != strings.Join(s0, " ") {
+			t.Errorf("%s changed a segment fingerprint", tc.name)
+		}
+	}
 }
 
 // EGRESS, ALLOW_PORTS, BLOCK_DIRECT_IP, INSPECT and NTP change only the
